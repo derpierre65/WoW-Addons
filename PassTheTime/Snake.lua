@@ -70,7 +70,7 @@ function Snake.NewGame()
 		segments[index] = { x = headX - index + 1, y = headY }
 	end
 
-	Snake.game = {
+	local game = {
 		segments = segments,
 		direction = "right",
 		queue = {},
@@ -81,11 +81,82 @@ function Snake.NewGame()
 		state = "ready",
 		counted = false,
 	}
-	PlaceFood(Snake.game)
+	Snake.game = game
+	PlaceFood(game)
+	-- The running game lives in the saved variables, so it survives a reload.
+	GetSettings().game = game
+end
+
+local VALID_STATES = { ready = true, playing = true, paused = true, lost = true, won = true }
+
+local function IsWhole(value, minimum)
+	return type(value) == "number" and value == math.floor(value) and value >= minimum and value < math.huge
+end
+
+local function IsCell(cell)
+	return type(cell) == "table" and IsWhole(cell.x, 1) and cell.x <= Snake.COLUMNS and IsWhole(cell.y, 1) and cell.y <= Snake.ROWS
+end
+
+-- Saved data may come from an older version or be edited by hand.
+local function IsValidSave(game)
+	if type(game) ~= "table" or type(game.segments) ~= "table" or type(game.queue) ~= "table" then
+		return false
+	end
+	if not (IsWhole(game.score, 0) and IsWhole(game.eaten, 0) and IsWhole(game.moves, 0)
+		and type(game.timer) == "number" and game.timer >= 0 and game.timer < math.huge) then
+		return false
+	end
+	if not VALID_STATES[game.state] or type(game.counted) ~= "boolean" or not Snake.DIRECTIONS[game.direction] then
+		return false
+	end
+	if #game.queue > Snake.MAX_QUEUED_TURNS then
+		return false
+	end
+	for index = 1, #game.queue do
+		if not Snake.DIRECTIONS[game.queue[index]] then
+			return false
+		end
+	end
+
+	local count = #game.segments
+	if count < 1 or count > Snake.COLUMNS * Snake.ROWS then
+		return false
+	end
+	local occupied = {}
+	for index = 1, count do
+		local segment = game.segments[index]
+		if not IsCell(segment) then
+			return false
+		end
+		local key = segment.y * Snake.COLUMNS + segment.x
+		if occupied[key] then
+			return false
+		end
+		occupied[key] = true
+		local previous = game.segments[index - 1]
+		if previous and math.abs(previous.x - segment.x) + math.abs(previous.y - segment.y) ~= 1 then
+			return false
+		end
+	end
+
+	-- Only a full field leaves no food.
+	if game.food == nil then
+		return game.state == "won"
+	end
+	return IsCell(game.food) and not occupied[game.food.y * Snake.COLUMNS + game.food.x]
 end
 
 function Snake.Load()
-	Snake.NewGame()
+	local saved = GetSettings().game
+	if not IsValidSave(saved) then
+		Snake.NewGame()
+		return
+	end
+	Snake.game = saved
+	-- Resuming mid-move right after a reload would surprise the player.
+	if saved.state == "playing" then
+		saved.state = "paused"
+	end
 end
 
 local function Finish(game, state)

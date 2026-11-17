@@ -145,6 +145,11 @@ function Breakout.GetSpeed()
 	return speed * (1 + Breakout.RAGE_SPEED_PER_STACK * #game.rageTimers)
 end
 
+local function ClampPaddle(game, centerX)
+	local half = Breakout.GetPaddleWidth() / 2
+	return math.max(half, math.min(Breakout.FIELD_WIDTH - half, centerX))
+end
+
 -- One ball resting on the paddle, waiting for the launch.
 local function PlaceBallOnPaddle(game)
 	game.balls = { { x = game.paddleX, y = Breakout.PADDLE_TOP - Breakout.BALL_RADIUS, velocityX = 0, velocityY = 0 } }
@@ -179,10 +184,81 @@ function Breakout.NewGame()
 		counted = false,
 	}
 	Breakout.StartLevel(1)
+	-- The running game lives in the saved variables, so it survives a reload.
+	GetSettings().game = Breakout.game
+end
+
+local function IsWhole(value, minimum, maximum)
+	return type(value) == "number" and value == math.floor(value) and value >= minimum and value <= maximum
+end
+
+-- Brick layout comes from the level definition; only the health is taken from the save.
+local function RestoreBricks(game)
+	local saved = game.bricks
+	local bricks = BuildBricks(game.level)
+	if type(saved) ~= "table" or #saved ~= #bricks then
+		return false
+	end
+	local alive = 0
+	for index, brick in ipairs(bricks) do
+		local health = type(saved[index]) == "table" and saved[index].health
+		if not IsWhole(health, 0, brick.maxHealth) then
+			return false
+		end
+		brick.health = health
+		if health > 0 then
+			alive = alive + 1
+		end
+	end
+	game.bricks = bricks
+	game.aliveBricks = alive
+	game.destroyed = #bricks - alive
+	return true
+end
+
+-- Saved data may come from an older version or be edited by hand.
+local function IsValidSave(game)
+	if type(game) ~= "table" or type(game.counted) ~= "boolean" or type(game.lostLife) ~= "boolean" then
+		return false
+	end
+	local state = game.state
+	if state ~= "ready" and state ~= "playing" and state ~= "won" and state ~= "lost" then
+		return false
+	end
+	if not (IsWhole(game.level, 1, #Breakout.levels) and IsWhole(game.score, 0, math.huge)
+		and IsWhole(game.lives, state == "lost" and 0 or 1, Breakout.MAX_LIVES)) then
+		return false
+	end
+	-- NaN fails both comparisons.
+	local paddleX = game.paddleX
+	return type(paddleX) == "number" and paddleX >= 0 and paddleX <= Breakout.FIELD_WIDTH
 end
 
 function Breakout.Load()
-	Breakout.NewGame()
+	local saved = GetSettings().game
+	if not IsValidSave(saved) or not RestoreBricks(saved) then
+		Breakout.NewGame()
+		return
+	end
+	local finished = saved.state == "won" or saved.state == "lost"
+	if not finished and saved.aliveBricks == 0 then
+		Breakout.NewGame()
+		return
+	end
+
+	Breakout.game = saved
+	saved.effects = {}
+	saved.items = {}
+	-- Power-ups and balls in flight cannot resume sensibly after a logout.
+	saved.rageTimers = {}
+	saved.wideTimers = {}
+	saved.paddleX = ClampPaddle(saved, saved.paddleX)
+	if finished then
+		saved.balls = {}
+	else
+		saved.state = "ready"
+		PlaceBallOnPaddle(saved)
+	end
 end
 
 -- Reported in game.effects for the UI sounds.
@@ -195,11 +271,6 @@ local function Finish(game, state)
 	Emit(game, state)
 	local settings = GetSettings()
 	settings.highScore = math.max(settings.highScore, game.score)
-end
-
-local function ClampPaddle(game, centerX)
-	local half = Breakout.GetPaddleWidth() / 2
-	return math.max(half, math.min(Breakout.FIELD_WIDTH - half, centerX))
 end
 
 function Breakout.MovePaddle(centerX)

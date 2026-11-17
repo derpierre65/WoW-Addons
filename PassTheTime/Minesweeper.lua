@@ -66,11 +66,119 @@ function Minesweeper.NewGame(difficultyId)
 		usedFlag = false,
 		elapsed = 0,
 	}
+	-- The running game lives in the saved variables, so it survives a reload.
+	settings.game = Minesweeper.game
 	return Minesweeper.game
 end
 
+local function CountAdjacent(game)
+	for index = 1, game.width * game.height do
+		local count = 0
+		for _, neighbor in ipairs(Minesweeper.GetNeighbors(game, index)) do
+			if game.mine[neighbor] then
+				count = count + 1
+			end
+		end
+		game.adjacent[index] = count
+	end
+end
+
+local function IsWhole(value, minimum, maximum)
+	return type(value) == "number" and value == math.floor(value) and value >= minimum and (not maximum or value <= maximum)
+end
+
+-- Returns the number of cells in the set, or nil when it is not a set of cell indices.
+local function CountCells(set, total)
+	if type(set) ~= "table" then
+		return nil
+	end
+	local count = 0
+	for index, value in pairs(set) do
+		if value ~= true or not IsWhole(index, 1, total) then
+			return nil
+		end
+		count = count + 1
+	end
+	return count
+end
+
+local function FindDifficulty(id)
+	for _, difficulty in ipairs(Minesweeper.difficulties) do
+		if difficulty.id == id then
+			return difficulty
+		end
+	end
+	return nil
+end
+
+-- Saved data may come from an older version or be edited by hand.
+local function IsValidSave(game)
+	if type(game) ~= "table" or type(game.difficulty) ~= "table" then
+		return false
+	end
+	local difficulty = FindDifficulty(game.difficulty.id)
+	-- A changed zone size makes the saved field unusable.
+	if not difficulty or game.width ~= difficulty.width or game.height ~= difficulty.height or game.mines ~= difficulty.mines then
+		return false
+	end
+	local state = game.state
+	if state ~= "ready" and state ~= "playing" and state ~= "won" and state ~= "lost" then
+		return false
+	end
+	if type(game.usedFlag) ~= "boolean" or type(game.elapsed) ~= "number" or not (game.elapsed >= 0 and game.elapsed < math.huge) then
+		return false
+	end
+	if type(game.adjacent) ~= "table" then
+		return false
+	end
+
+	local total = game.width * game.height
+	local mineCount, revealedCount, flagCount = CountCells(game.mine, total), CountCells(game.revealed, total), CountCells(game.flagged, total)
+	if not mineCount or not revealedCount or not flagCount then
+		return false
+	end
+	if game.revealedCount ~= revealedCount or game.flagCount ~= flagCount or (flagCount > 0 and not game.usedFlag) then
+		return false
+	end
+
+	-- Mines are only placed by the first click.
+	if state == "ready" then
+		return mineCount == 0 and revealedCount == 0
+	end
+	if mineCount ~= game.mines then
+		return false
+	end
+	for index in pairs(game.revealed) do
+		if game.mine[index] or game.flagged[index] then
+			return false
+		end
+	end
+	local safeCells = total - game.mines
+	if state == "won" then
+		return revealedCount == safeCells
+	end
+	if revealedCount >= safeCells then
+		return false
+	end
+	if state == "lost" then
+		return IsWhole(game.hitIndex, 1, total) and game.mine[game.hitIndex] == true
+	end
+	return revealedCount > 0
+end
+
 function Minesweeper.Load()
-	Minesweeper.NewGame()
+	local saved = GetSettings().game
+	if not IsValidSave(saved) then
+		Minesweeper.NewGame()
+		return
+	end
+	Minesweeper.game = saved
+	saved.difficulty = FindDifficulty(saved.difficulty.id)
+	-- Derived from the mines, so it is rebuilt instead of trusted.
+	saved.adjacent = {}
+	if saved.state ~= "ready" then
+		CountAdjacent(saved)
+	end
 end
 
 -- The first click and its surroundings stay free, as long as the field is big enough for that.
@@ -102,15 +210,7 @@ local function PlaceMines(game, safeIndex)
 		game.mine[candidates[placed]] = true
 	end
 
-	for index = 1, total do
-		local count = 0
-		for _, neighbor in ipairs(Minesweeper.GetNeighbors(game, index)) do
-			if game.mine[neighbor] then
-				count = count + 1
-			end
-		end
-		game.adjacent[index] = count
-	end
+	CountAdjacent(game)
 end
 
 local function Lose(game, index)

@@ -112,11 +112,85 @@ function Yahtzee.NewGame()
 		turn = 1,
 		state = "ready",
 	}
+	-- The running game lives in the saved variables, so it survives a reload.
+	GetSettings().game = Yahtzee.game
 	return Yahtzee.game
 end
 
+local function IsWhole(value, minimum, maximum)
+	return type(value) == "number" and value == math.floor(value) and value >= minimum and value <= maximum
+end
+
+local function CountKeys(map)
+	local count = 0
+	for _ in pairs(map) do
+		count = count + 1
+	end
+	return count
+end
+
+-- Saved data may come from an older version or be edited by hand.
+local function IsValidSave(game)
+	if type(game) ~= "table" or type(game.dice) ~= "table" or type(game.held) ~= "table" or type(game.scores) ~= "table" then
+		return false
+	end
+	if not IsWhole(game.rollsLeft, 0, Yahtzee.MAX_ROLLS) or not IsWhole(game.turn, 1, #Yahtzee.categories) then
+		return false
+	end
+	if game.state ~= "ready" and game.state ~= "playing" and game.state ~= "over" then
+		return false
+	end
+
+	for categoryId, points in pairs(game.scores) do
+		if not Find(categoryId) or not IsWhole(points, 0, 1000) then
+			return false
+		end
+	end
+	local filled = CountKeys(game.scores)
+	if game.state == "over" then
+		if filled ~= #Yahtzee.categories then
+			return false
+		end
+	elseif filled ~= game.turn - 1 or (game.state == "ready" and (filled > 0 or game.rollsLeft ~= Yahtzee.MAX_ROLLS)) then
+		return false
+	end
+
+	-- Before the first throw of a turn there are no dice, afterwards all five.
+	local rolled = game.rollsLeft < Yahtzee.MAX_ROLLS
+	for key, value in pairs(game.dice) do
+		if not IsWhole(key, 1, Yahtzee.DICE_COUNT) or not IsWhole(value, 1, 6) then
+			return false
+		end
+	end
+	local diceCount = CountKeys(game.dice)
+	if diceCount ~= 0 and diceCount ~= Yahtzee.DICE_COUNT then
+		return false
+	end
+	-- A finished game keeps the dice of its last throw.
+	if game.state ~= "over" and (diceCount == Yahtzee.DICE_COUNT) ~= rolled then
+		return false
+	end
+	for key, value in pairs(game.held) do
+		if not IsWhole(key, 1, Yahtzee.DICE_COUNT) or type(value) ~= "boolean" or (value and not rolled) then
+			return false
+		end
+	end
+	return true
+end
+
 function Yahtzee.Load()
-	Yahtzee.NewGame()
+	local saved = GetSettings().game
+	if not IsValidSave(saved) then
+		Yahtzee.NewGame()
+		return
+	end
+	for index in pairs(saved.held) do
+		saved.held[index] = saved.held[index] or nil
+	end
+	Yahtzee.game = saved
+	if saved.state == "over" then
+		saved.total = Yahtzee.GetTotal()
+	end
 end
 
 function Yahtzee.HasRolled()

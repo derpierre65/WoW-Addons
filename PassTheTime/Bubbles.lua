@@ -317,10 +317,84 @@ function Bubbles.NewGame()
 		effects = {},
 	}
 	NewBoard(Bubbles.game)
+	-- The running game lives in the saved variables, so it survives a reload.
+	GetSettings().game = Bubbles.game
+end
+
+local function IsWhole(value, minimum, maximum)
+	return type(value) == "number" and value == math.floor(value) and value >= minimum and value <= maximum
+end
+
+local function IsColor(value)
+	return IsWhole(value, 1, Bubbles.COLOR_COUNT)
+end
+
+local function IsValidGrid(game)
+	if type(game.grid) ~= "table" then
+		return false
+	end
+	for row = 1, Bubbles.MAX_ROWS + 1 do
+		local cells = game.grid[row]
+		if type(cells) ~= "table" then
+			return false
+		end
+		-- Same rule as Bubbles.IsShifted, which needs Bubbles.game set.
+		local columns = (row + game.parity) % 2 == 0 and Bubbles.COLUMNS - 1 or Bubbles.COLUMNS
+		for column, color in pairs(cells) do
+			if not IsWhole(column, 1, columns) or not IsColor(color) then
+				return false
+			end
+		end
+	end
+	-- A bubble below the limit ends the game, so only a lost game can hold one.
+	return game.state == "lost" or next(game.grid[Bubbles.MAX_ROWS + 1]) == nil
+end
+
+-- Saved data may come from an older version or be edited by hand.
+local function IsValidSave(game)
+	if type(game) ~= "table" or type(game.counted) ~= "boolean" or type(game.angle) ~= "number" then
+		return false
+	end
+	if game.state ~= "ready" and game.state ~= "playing" and game.state ~= "lost" then
+		return false
+	end
+	if not (IsWhole(game.level, 1, math.huge) and IsWhole(game.score, 0, math.huge) and IsWhole(game.revision, 0, math.huge)
+		and IsWhole(game.misses, 0, Bubbles.MISSES_PER_ROW - 1) and (game.parity == 0 or game.parity == 1)) then
+		return false
+	end
+	if not IsColor(game.next) or (game.current ~= nil and not IsColor(game.current)) then
+		return false
+	end
+	local shot = game.shot
+	if shot ~= nil and (type(shot) ~= "table" or not IsColor(shot.color) or game.current ~= nil) then
+		return false
+	end
+	if game.state ~= "lost" and shot == nil and game.current == nil then
+		return false
+	end
+	return IsValidGrid(game)
 end
 
 function Bubbles.Load()
-	Bubbles.NewGame()
+	local saved = GetSettings().game
+	if not IsValidSave(saved) then
+		Bubbles.NewGame()
+		return
+	end
+	Bubbles.game = saved
+	saved.effects = {}
+	-- A shot in flight at logout goes back to the shooter.
+	if saved.shot then
+		if saved.state ~= "lost" then
+			saved.current = saved.shot.color
+		end
+		saved.shot = nil
+	end
+	-- NaN fails both comparisons and would stay stuck in the aim.
+	if saved.angle ~= saved.angle then
+		saved.angle = 0
+	end
+	Bubbles.Aim(saved.angle)
 end
 
 function Bubbles.Aim(angle)

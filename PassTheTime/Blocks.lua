@@ -64,8 +64,7 @@ function Blocks.GetPieceCells(piece)
 	return Blocks.GetCells(piece.kind, piece.rotation, piece.x, piece.y)
 end
 
-function Blocks.CanPlace(kind, rotation, x, y)
-	local board = Blocks.game.board
+local function Fits(board, kind, rotation, x, y)
 	for _, cell in ipairs(Blocks.GetCells(kind, rotation, x, y)) do
 		if cell.x < 1 or cell.x > Blocks.COLUMNS or cell.y > Blocks.ROWS or cell.y < 1 - Blocks.HIDDEN_ROWS then
 			return false
@@ -75,6 +74,10 @@ function Blocks.CanPlace(kind, rotation, x, y)
 		end
 	end
 	return true
+end
+
+function Blocks.CanPlace(kind, rotation, x, y)
+	return Fits(Blocks.game.board, kind, rotation, x, y)
 end
 
 local function IsGrounded(game)
@@ -199,7 +202,7 @@ function Blocks.NewGame()
 		board[y] = {}
 	end
 
-	Blocks.game = {
+	local game = {
 		board = board,
 		bag = {},
 		score = 0,
@@ -208,12 +211,80 @@ function Blocks.NewGame()
 		state = "ready",
 		counted = false,
 	}
-	SpawnPiece(Blocks.game, DrawKind(Blocks.game))
-	Blocks.game.next = DrawKind(Blocks.game)
+	Blocks.game = game
+	SpawnPiece(game, DrawKind(game))
+	game.next = DrawKind(game)
+	-- The running game lives in the saved variables, so it survives a reload.
+	GetSettings().game = game
+end
+
+local VALID_STATES = { ready = true, playing = true, paused = true, lost = true }
+
+local function IsWhole(value, minimum)
+	return type(value) == "number" and value == math.floor(value) and value >= minimum and value < math.huge
+end
+
+local function IsTime(value)
+	return type(value) == "number" and value >= 0 and value < math.huge
+end
+
+local function IsKind(value)
+	return type(value) == "string" and Blocks.PIECES[value] ~= nil
+end
+
+-- Saved data may come from an older version or be edited by hand.
+local function IsValidSave(game)
+	if type(game) ~= "table" or type(game.board) ~= "table" or type(game.bag) ~= "table" or type(game.piece) ~= "table" then
+		return false
+	end
+	if not (IsWhole(game.score, 0) and IsWhole(game.lines, 0) and IsWhole(game.level, 1) and IsWhole(game.lockResets, 0)
+		and IsTime(game.timer) and IsTime(game.lockTimer)) then
+		return false
+	end
+	if not VALID_STATES[game.state] or type(game.counted) ~= "boolean" or not IsKind(game.next) then
+		return false
+	end
+	if #game.bag > #Blocks.KINDS then
+		return false
+	end
+	for index = 1, #game.bag do
+		if not IsKind(game.bag[index]) then
+			return false
+		end
+	end
+	for y = 1, Blocks.ROWS do
+		local row = game.board[y]
+		if type(row) ~= "table" then
+			return false
+		end
+		for x = 1, Blocks.COLUMNS do
+			if row[x] ~= nil and not IsKind(row[x]) then
+				return false
+			end
+		end
+	end
+
+	local piece = game.piece
+	if not (IsKind(piece.kind) and IsWhole(piece.rotation, 0) and piece.rotation < 4
+		and IsWhole(piece.x, -Blocks.COLUMNS) and piece.x <= Blocks.COLUMNS
+		and IsWhole(piece.y, -Blocks.ROWS) and piece.y <= Blocks.ROWS) then
+		return false
+	end
+	-- A lost game keeps the piece that no longer fit.
+	return game.state == "lost" or Fits(game.board, piece.kind, piece.rotation, piece.x, piece.y)
 end
 
 function Blocks.Load()
-	Blocks.NewGame()
+	local saved = GetSettings().game
+	if not IsValidSave(saved) then
+		Blocks.NewGame()
+		return
+	end
+	Blocks.game = saved
+	-- Resuming mid-fall right after a reload would surprise the player.
+	if saved.state == "playing" then
+		saved.state = "paused"
+	end
 end
 
 function Blocks.Move(offset)

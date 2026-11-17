@@ -1507,5 +1507,751 @@ gemsSettings.game = nil
 Gems.Load()
 Check(Gems.game and gemsSettings.game == Gems.game, "no save starts a new game")
 
+do
+---------------------------------------------------------------------------
+-- Yahtzee save and restore
+---------------------------------------------------------------------------
+
+local function YahtzeeDeepCopy(value)
+	if type(value) ~= "table" then
+		return value
+	end
+	local copy = {}
+	for key, inner in pairs(value) do
+		copy[key] = YahtzeeDeepCopy(inner)
+	end
+	return copy
+end
+
+local yahtzeeSaveSettings = PTT.database.yahtzee
+
+local function YahtzeeReload(save)
+	yahtzeeSaveSettings.game = YahtzeeDeepCopy(save)
+	PTT.Yahtzee.Load()
+	return PTT.Yahtzee.game
+end
+
+local function YahtzeeCounters()
+	return yahtzeeSaveSettings.played .. "/" .. yahtzeeSaveSettings.completed .. "/" .. yahtzeeSaveSettings.highScore
+		.. "/" .. yahtzeeSaveSettings.yahtzees .. "/" .. yahtzeeSaveSettings.bonuses
+end
+
+local function YahtzeeIsFresh(game)
+	return game.state == "ready" and game.turn == 1 and game.rollsLeft == PTT.Yahtzee.MAX_ROLLS
+		and next(game.scores) == nil and next(game.dice) == nil and yahtzeeSaveSettings.game == game
+end
+
+-- Mid-turn round trip
+local yahtzeeRunning = PTT.Yahtzee.NewGame()
+Check(yahtzeeSaveSettings.game == yahtzeeRunning, "yahtzee new game is stored in the saved variables")
+PTT.Yahtzee.Roll()
+yahtzeeRunning.dice = { 2, 2, 2, 4, 5 }
+PTT.Yahtzee.Choose("twos")
+PTT.Yahtzee.Roll()
+yahtzeeRunning.dice = { 6, 6, 3, 1, 6 }
+PTT.Yahtzee.ToggleHold(1)
+PTT.Yahtzee.ToggleHold(5)
+local yahtzeeTotalBefore = PTT.Yahtzee.GetTotal()
+local yahtzeeCountersBefore = YahtzeeCounters()
+local yahtzeeRestored = YahtzeeReload(yahtzeeRunning)
+Check(yahtzeeRestored.state == "playing" and yahtzeeRestored.turn == 2 and yahtzeeRestored.rollsLeft == 2, "yahtzee reload keeps state, turn and rolls left")
+Check(table.concat(yahtzeeRestored.dice, ",") == "6,6,3,1,6", "yahtzee reload keeps the dice")
+Check(yahtzeeRestored.held[1] and yahtzeeRestored.held[5] and not yahtzeeRestored.held[2], "yahtzee reload keeps held dice")
+Check(yahtzeeRestored.scores.twos == 6 and PTT.Yahtzee.GetTotal() == yahtzeeTotalBefore, "yahtzee reload keeps the score sheet")
+Check(YahtzeeCounters() == yahtzeeCountersBefore, "yahtzee reload changes no counters")
+Check(PTT.Yahtzee.ToggleHold(2) and PTT.Yahtzee.Roll() and yahtzeeRestored.rollsLeft == 1, "yahtzee restored game keeps playing")
+Check(yahtzeeSaveSettings.played == tonumber(yahtzeeCountersBefore:match("^(%d+)")), "yahtzee rolling a restored game does not count it again")
+
+-- Finished game stays over
+PTT.Yahtzee.NewGame()
+for _, category in ipairs(PTT.Yahtzee.categories) do
+	PTT.Yahtzee.Roll()
+	PTT.Yahtzee.game.dice = { 3, 3, 3, 3, 3 }
+	PTT.Yahtzee.Choose(category.id)
+end
+local yahtzeeFinished = PTT.Yahtzee.game
+Check(yahtzeeFinished.state == "over", "yahtzee test game finished")
+yahtzeeCountersBefore = YahtzeeCounters()
+local yahtzeeOver = YahtzeeReload(yahtzeeFinished)
+Check(yahtzeeOver.state == "over" and yahtzeeOver.total == yahtzeeFinished.total, "yahtzee finished game stays over after reload")
+Check(YahtzeeCounters() == yahtzeeCountersBefore, "yahtzee reloading a finished game awards nothing")
+Check(not PTT.Yahtzee.Roll() and not PTT.Yahtzee.Choose("chance"), "yahtzee restored finished game takes no input")
+
+-- Broken saves fall back to a new game
+local yahtzeeValid = { dice = { 1, 2, 3, 4, 5 }, held = { [2] = true }, scores = { ones = 3 }, rollsLeft = 1, turn = 2, state = "playing" }
+Check(YahtzeeReload(yahtzeeValid).state == "playing", "yahtzee valid hand-made save is accepted")
+local yahtzeeBroken = {
+	{ name = "not a table", save = "game" },
+	{ name = "missing dice", mutate = function(save) save.dice = nil end },
+	{ name = "die out of range", mutate = function(save) save.dice[3] = 7 end },
+	{ name = "fractional die", mutate = function(save) save.dice[3] = 2.5 end },
+	{ name = "too few dice", mutate = function(save) save.dice[5] = nil end },
+	{ name = "dice before the first throw", mutate = function(save) save.rollsLeft = 3 end },
+	{ name = "held not boolean", mutate = function(save) save.held[2] = 1 end },
+	{ name = "held out of range", mutate = function(save) save.held[9] = true end },
+	{ name = "rolls left too high", mutate = function(save) save.rollsLeft = 4 end },
+	{ name = "rolls left negative", mutate = function(save) save.rollsLeft = -1 end },
+	{ name = "unknown category", mutate = function(save) save.scores.bogus = 5 end },
+	{ name = "fractional score", mutate = function(save) save.scores.ones = 1.5 end },
+	{ name = "string score", mutate = function(save) save.scores.ones = "3" end },
+	{ name = "turn does not match sheet", mutate = function(save) save.turn = 5 end },
+	{ name = "unknown state", mutate = function(save) save.state = "paused" end },
+	{ name = "over with free rows", mutate = function(save) save.state = "over" end },
+	{ name = "ready after scoring", mutate = function(save) save.state = "ready" end },
+}
+for _, broken in ipairs(yahtzeeBroken) do
+	local save = broken.save or YahtzeeDeepCopy(yahtzeeValid)
+	if broken.mutate then
+		broken.mutate(save)
+	end
+	yahtzeeCountersBefore = YahtzeeCounters()
+	local loaded, game = pcall(YahtzeeReload, save)
+	Check(loaded and YahtzeeIsFresh(game), "yahtzee broken save falls back to a new game: " .. broken.name)
+	Check(YahtzeeCounters() == yahtzeeCountersBefore, "yahtzee broken save changes no counters: " .. broken.name)
+end
+
+-- No save
+yahtzeeSaveSettings.game = nil
+PTT.Yahtzee.Load()
+Check(YahtzeeIsFresh(PTT.Yahtzee.game), "yahtzee no save starts a new game")
+end
+
+do
+---------------------------------------------------------------------------
+-- Memory and Minesweeper saves
+---------------------------------------------------------------------------
+
+local function MemoryMinesDeepCopy(value)
+	if type(value) ~= "table" then
+		return value
+	end
+	local copy = {}
+	for key, entry in pairs(value) do
+		copy[MemoryMinesDeepCopy(key)] = MemoryMinesDeepCopy(entry)
+	end
+	return copy
+end
+
+local memorySaveSettings = PTT.database.memory
+local minesSaveSettings = PTT.database.minesweeper
+
+-- Memory: the running game is stored and survives a reload
+local memorySaveGame = PTT.Memory.NewGame("medium")
+Check(memorySaveSettings.game == memorySaveGame, "memory: new game is stored in the saved variables")
+
+local function MemoryMinesFindPair(game, skipMatched)
+	for first = 1, #game.symbols do
+		for second = first + 1, #game.symbols do
+			if game.symbols[first] == game.symbols[second] and not (skipMatched and (game.matched[first] or game.matched[second])) then
+				return first, second
+			end
+		end
+	end
+end
+local function MemoryMinesFindMismatch(game)
+	for first = 1, #game.symbols do
+		for second = first + 1, #game.symbols do
+			if game.symbols[first] ~= game.symbols[second] and not game.matched[first] and not game.matched[second] then
+				return first, second
+			end
+		end
+	end
+end
+
+local memoryPairFirst, memoryPairSecond = MemoryMinesFindPair(memorySaveGame, true)
+PTT.Memory.Flip(memoryPairFirst)
+PTT.Memory.Flip(memoryPairSecond)
+local memoryWrongFirst, memoryWrongSecond = MemoryMinesFindMismatch(memorySaveGame)
+PTT.Memory.Flip(memoryWrongFirst)
+PTT.Memory.Flip(memoryWrongSecond)
+PTT.Memory.Tick(5)
+PTT.Memory.Flip(memoryWrongFirst)
+PTT.Memory.Flip(memoryWrongSecond)
+Check(memorySaveGame.pending ~= nil, "memory: a wrong pair is showing before the reload")
+
+local memoryPlayed, memoryWon = memorySaveSettings.played, memorySaveSettings.won
+memorySaveSettings.game = MemoryMinesDeepCopy(memorySaveGame)
+PTT.Memory.Load()
+local memoryLoaded = PTT.Memory.game
+Check(memoryLoaded ~= memorySaveGame and memoryLoaded == memorySaveSettings.game, "memory: load uses the saved game")
+Check(memoryLoaded.difficulty == PTT.Memory.GetDifficulty("medium"), "memory: difficulty is the canonical table again")
+Check(memoryLoaded.matched[memoryPairFirst] and memoryLoaded.matched[memoryPairSecond] and memoryLoaded.pairsFound == 1, "memory: matched cards are restored")
+Check(memoryLoaded.moves == 3 and memoryLoaded.mismatches == 2 and memoryLoaded.state == "playing", "memory: moves and state are restored")
+Check(memoryLoaded.elapsed == 5 and memoryLoaded.columns == 8, "memory: elapsed time and columns are restored")
+Check(not memoryLoaded.pending and not memoryLoaded.faceUp[memoryWrongFirst] and not memoryLoaded.faceUp[memoryWrongSecond], "memory: a pending wrong pair is hidden on load")
+for index = 1, #memorySaveGame.symbols do
+	Check(memoryLoaded.symbols[index] == memorySaveGame.symbols[index], "memory: symbol " .. index .. " is restored")
+end
+Check(memorySaveSettings.played == memoryPlayed and memorySaveSettings.won == memoryWon, "memory: load does not count the game again")
+PTT.Memory.Tick(2)
+Check(memoryLoaded.elapsed == 7, "memory: time continues from the saved value")
+
+-- A half picked first card stays up
+local memoryHalfFirst = MemoryMinesFindPair(memoryLoaded, true)
+PTT.Memory.Flip(memoryHalfFirst)
+memorySaveSettings.game = MemoryMinesDeepCopy(memoryLoaded)
+PTT.Memory.Load()
+Check(PTT.Memory.game.firstPick == memoryHalfFirst and PTT.Memory.game.faceUp[memoryHalfFirst], "memory: a half picked card stays turned")
+
+-- A won game stays won and is not counted again
+local memoryWonGame = PTT.Memory.NewGame("easy")
+while memoryWonGame.state ~= "won" do
+	local first, second = MemoryMinesFindPair(memoryWonGame, true)
+	PTT.Memory.Flip(first)
+	PTT.Memory.Flip(second)
+end
+memoryPlayed, memoryWon = memorySaveSettings.played, memorySaveSettings.won
+local memoryPerfect = memorySaveSettings.perfectWins
+memorySaveSettings.game = MemoryMinesDeepCopy(memoryWonGame)
+PTT.Memory.Load()
+Check(PTT.Memory.game.state == "won" and PTT.Memory.game.pairsFound == 9, "memory: a won game stays won")
+Check(memorySaveSettings.played == memoryPlayed and memorySaveSettings.won == memoryWon and memorySaveSettings.perfectWins == memoryPerfect, "memory: loading a won game does not award it again")
+Check(not PTT.Memory.Flip(1), "memory: a loaded won game takes no input")
+
+-- Broken saves fall back to a new game
+local function MemoryBrokenSave(label, change)
+	local broken = MemoryMinesDeepCopy(memoryLoaded)
+	broken = change(broken) or broken
+	memorySaveSettings.game = broken
+	local ok = pcall(PTT.Memory.Load)
+	local game = PTT.Memory.game
+	Check(ok and game ~= broken and game.state == "ready" and game.moves == 0 and memorySaveSettings.game == game, "memory: broken save (" .. label .. ") starts a new game")
+end
+MemoryBrokenSave("not a table", function() return "broken" end)
+MemoryBrokenSave("unknown difficulty", function(save) save.difficulty = { id = "nightmare" } end)
+MemoryBrokenSave("difficulty as string", function(save) save.difficulty = "medium" end)
+MemoryBrokenSave("symbol not a string", function(save) save.symbols[1] = 5 end)
+MemoryBrokenSave("missing symbol", function(save) save.symbols[#save.symbols] = nil end)
+MemoryBrokenSave("symbol three times", function(save) save.symbols[1] = save.symbols[2] == save.symbols[1] and save.symbols[3] or save.symbols[2] end)
+MemoryBrokenSave("unknown state", function(save) save.state = "paused" end)
+MemoryBrokenSave("fractional moves", function(save) save.moves = 1.5 end)
+MemoryBrokenSave("matched without pair", function(save) save.matched[memoryWrongFirst] = true end)
+MemoryBrokenSave("card index out of range", function(save) save.faceUp[999] = true end)
+MemoryBrokenSave("won with pairs missing", function(save) save.state = "won" end)
+MemoryBrokenSave("broken pending", function(save) save.pending = { 0, "x" } end)
+MemoryBrokenSave("missing elapsed", function(save) save.elapsed = nil end)
+memorySaveSettings.game = nil
+PTT.Memory.Load()
+Check(PTT.Memory.game and PTT.Memory.game.state == "ready" and memorySaveSettings.game == PTT.Memory.game, "memory: no save starts a new game")
+
+-- Minesweeper: an untouched board stays without mines
+local minesReady = PTT.Minesweeper.NewGame("dustwallow")
+Check(minesSaveSettings.game == minesReady, "minesweeper: new game is stored in the saved variables")
+PTT.Minesweeper.ToggleFlag(5)
+minesSaveSettings.game = MemoryMinesDeepCopy(minesReady)
+PTT.Minesweeper.Load()
+local minesLoaded = PTT.Minesweeper.game
+Check(minesLoaded.state == "ready" and next(minesLoaded.mine) == nil and minesLoaded.flagged[5] and minesLoaded.flagCount == 1, "minesweeper: a ready board loads without mines and keeps its banner")
+Check(minesLoaded.difficulty == PTT.Minesweeper.GetDifficulty("dustwallow"), "minesweeper: difficulty is the canonical table again")
+local minesPlayed = minesSaveSettings.played
+Check(PTT.Minesweeper.Reveal(144) and minesLoaded.state == "playing" and not minesLoaded.mine[144], "minesweeper: the first click after a load places the mines")
+Check(minesSaveSettings.played == minesPlayed + 1, "minesweeper: the first click after a load counts the game once")
+
+-- A running game round trips
+local minesFlagIndex
+for index = 1, minesLoaded.width * minesLoaded.height do
+	if minesLoaded.mine[index] and not minesLoaded.flagged[index] then
+		minesFlagIndex = index
+		break
+	end
+end
+PTT.Minesweeper.ToggleFlag(minesFlagIndex)
+PTT.Minesweeper.Tick(42.5)
+minesPlayed = minesSaveSettings.played
+local minesWon, minesStreak = minesSaveSettings.won, minesSaveSettings.streak
+minesSaveSettings.game = MemoryMinesDeepCopy(minesLoaded)
+PTT.Minesweeper.Load()
+local minesRestored = PTT.Minesweeper.game
+Check(minesRestored ~= minesLoaded and minesRestored.state == "playing" and minesRestored.elapsed == 42.5, "minesweeper: state and elapsed time are restored")
+Check(minesRestored.flagged[minesFlagIndex] and minesRestored.flagCount == minesLoaded.flagCount and minesRestored.usedFlag, "minesweeper: banners are restored")
+Check(minesRestored.revealedCount == minesLoaded.revealedCount, "minesweeper: revealed count is restored")
+local minesSame = true
+for index = 1, minesLoaded.width * minesLoaded.height do
+	minesSame = minesSame and minesRestored.revealed[index] == minesLoaded.revealed[index] and minesRestored.mine[index] == minesLoaded.mine[index]
+		and minesRestored.adjacent[index] == minesLoaded.adjacent[index]
+end
+Check(minesSame, "minesweeper: revealed cells, mines and numbers are restored")
+Check(minesSaveSettings.played == minesPlayed and minesSaveSettings.won == minesWon and minesSaveSettings.streak == minesStreak, "minesweeper: load does not count the game again")
+PTT.Minesweeper.Tick(1)
+Check(minesRestored.elapsed == 43.5, "minesweeper: time continues from the saved value")
+
+-- Numbers are rebuilt from the mines
+local minesTampered = MemoryMinesDeepCopy(minesRestored)
+minesTampered.adjacent = {}
+minesSaveSettings.game = minesTampered
+PTT.Minesweeper.Load()
+Check(PTT.Minesweeper.game == minesTampered and PTT.Minesweeper.game.adjacent[1] == minesRestored.adjacent[1], "minesweeper: numbers are rebuilt on load")
+
+-- Won and lost games stay that way
+local minesWonGame = PTT.Minesweeper.NewGame("elwynn")
+PTT.Minesweeper.Reveal(41)
+for index = 1, minesWonGame.width * minesWonGame.height do
+	if not minesWonGame.mine[index] then
+		PTT.Minesweeper.Reveal(index)
+	end
+end
+Check(minesWonGame.state == "won", "minesweeper: test game is won")
+minesWon, minesStreak = minesSaveSettings.won, minesSaveSettings.streak
+local minesFlagless = minesSaveSettings.flaglessWins
+minesSaveSettings.game = MemoryMinesDeepCopy(minesWonGame)
+PTT.Minesweeper.Load()
+Check(PTT.Minesweeper.game.state == "won" and not PTT.Minesweeper.Reveal(1), "minesweeper: a won game stays won")
+Check(minesSaveSettings.won == minesWon and minesSaveSettings.streak == minesStreak and minesSaveSettings.flaglessWins == minesFlagless, "minesweeper: loading a won game does not award it again")
+
+local minesLostGame = PTT.Minesweeper.NewGame("elwynn")
+PTT.Minesweeper.Reveal(41)
+local minesHit
+for index = 1, minesLostGame.width * minesLostGame.height do
+	if minesLostGame.mine[index] then
+		minesHit = index
+		break
+	end
+end
+PTT.Minesweeper.Reveal(minesHit)
+minesSaveSettings.game = MemoryMinesDeepCopy(minesLostGame)
+PTT.Minesweeper.Load()
+Check(PTT.Minesweeper.game.state == "lost" and PTT.Minesweeper.game.hitIndex == minesHit and not PTT.Minesweeper.ToggleFlag(1), "minesweeper: a lost game stays lost")
+
+-- Broken saves fall back to a new game
+local function MinesBrokenSave(label, change)
+	local broken = MemoryMinesDeepCopy(minesRestored)
+	broken = change(broken) or broken
+	minesSaveSettings.game = broken
+	local ok = pcall(PTT.Minesweeper.Load)
+	local game = PTT.Minesweeper.game
+	Check(ok and game ~= broken and game.state == "ready" and next(game.mine) == nil and minesSaveSettings.game == game, "minesweeper: broken save (" .. label .. ") starts a new game")
+end
+MinesBrokenSave("not a table", function() return 42 end)
+MinesBrokenSave("unknown zone", function(save) save.difficulty = { id = "nowhere" } end)
+MinesBrokenSave("size does not match the zone", function(save) save.width = 20 end)
+MinesBrokenSave("unknown state", function(save) save.state = "paused" end)
+MinesBrokenSave("mines on a ready board", function(save) save.state = "ready" end)
+MinesBrokenSave("mine missing", function(save) save.mine[next(save.mine)] = nil end)
+MinesBrokenSave("revealed mine", function(save) local mine = next(save.mine); save.revealed[mine] = true; save.revealedCount = save.revealedCount + 1 end)
+MinesBrokenSave("revealed count off", function(save) save.revealedCount = save.revealedCount + 1 end)
+MinesBrokenSave("cell out of range", function(save) save.flagged[0] = true; save.flagCount = save.flagCount + 1 end)
+MinesBrokenSave("won too early", function(save) save.state = "won" end)
+MinesBrokenSave("lost without a hit mine", function(save) save.state = "lost" end)
+MinesBrokenSave("elapsed not a number", function(save) save.elapsed = "soon" end)
+MinesBrokenSave("missing flags table", function(save) save.flagged = nil end)
+minesSaveSettings.game = nil
+PTT.Minesweeper.Load()
+Check(PTT.Minesweeper.game and PTT.Minesweeper.game.state == "ready" and minesSaveSettings.game == PTT.Minesweeper.game, "minesweeper: no save starts a new game")
+end
+
+do
+---------------------------------------------------------------------------
+-- Breakout and Spell Orbs saves
+---------------------------------------------------------------------------
+
+do
+	local function BreakoutBubblesDeepCopy(value)
+		if type(value) ~= "table" then
+			return value
+		end
+		local copy = {}
+		for key, entry in pairs(value) do
+			copy[key] = BreakoutBubblesDeepCopy(entry)
+		end
+		return copy
+	end
+
+	local Breakout, Bubbles = PTT.Breakout, PTT.Bubbles
+	local breakoutSettings, bubblesSaveSettings = PTT.database.breakout, PTT.database.bubbles
+	Breakout.random = function() return 0.5 end
+	Bubbles.random = function() return 0 end
+
+	local function BreakoutBubblesReloadBreakout(save)
+		breakoutSettings.game = save
+		Breakout.Load()
+		return Breakout.game
+	end
+
+	local function BreakoutBubblesReloadBubbles(save)
+		bubblesSaveSettings.game = save
+		Bubbles.Load()
+		return Bubbles.game
+	end
+
+	-- Breakout: a ready game comes back unchanged
+	Breakout.NewGame()
+	local breakout = Breakout.game
+	Check(breakoutSettings.game == breakout, "breakout new game is stored in the saved variables")
+	breakout.score, breakout.lives = 120, 2
+	breakout.bricks[3].health = 0
+	breakout.bricks[5].health = 0
+	local loaded = BreakoutBubblesReloadBreakout(BreakoutBubblesDeepCopy(breakout))
+	Check(loaded ~= breakout and loaded == breakoutSettings.game and loaded.state == "ready", "breakout save is restored")
+	Check(loaded.score == 120 and loaded.lives == 2 and loaded.level == 1, "breakout score, lives and level restored")
+	Check(loaded.aliveBricks == #loaded.bricks - 2 and loaded.destroyed == 2 and loaded.bricks[3].health == 0 and loaded.bricks[4].health > 0, "breakout bricks restored")
+
+	-- Breakout: a running game comes back waiting on the paddle
+	Breakout.NewGame()
+	breakout = Breakout.game
+	Breakout.StartLevel(2)
+	Breakout.MovePaddle(240)
+	local playedBefore = breakoutSettings.played
+	Breakout.Launch()
+	Breakout.Update(0.05)
+	breakout.items = { { x = 100, y = 100, kind = "shield" } }
+	breakout.rageTimers = { 5 }
+	breakout.wideTimers = { 7, 3 }
+	breakout.balls[2] = { x = 50, y = 50, velocityX = 100, velocityY = -100 }
+	breakout.bricks[1].health = 1
+	breakout.score = 340
+	breakout.effects = { "wall" }
+	local playedAfterLaunch = breakoutSettings.played
+	Check(playedAfterLaunch == playedBefore + 1, "breakout launch counts the game")
+	loaded = BreakoutBubblesReloadBreakout(BreakoutBubblesDeepCopy(breakout))
+	Check(loaded.state == "ready" and #loaded.balls == 1 and loaded.balls[1].velocityX == 0 and loaded.balls[1].velocityY == 0, "breakout running save comes back ready")
+	Check(loaded.balls[1].x == loaded.paddleX and loaded.balls[1].y == Breakout.PADDLE_TOP - Breakout.BALL_RADIUS, "breakout ball waits on the paddle")
+	Check(#loaded.items == 0 and #loaded.rageTimers == 0 and #loaded.wideTimers == 0 and #loaded.effects == 0, "breakout transient things are dropped")
+	Check(loaded.level == 2 and loaded.score == 340 and loaded.lives == 3 and loaded.bricks[1].health == 1 and loaded.counted, "breakout progress kept")
+	Check(Breakout.GetPaddleWidth() == Breakout.PADDLE_WIDTH, "breakout paddle back to normal width")
+	Check(breakoutSettings.played == playedAfterLaunch, "breakout load does not count a game")
+	Check(Breakout.Launch() and loaded.state == "playing" and breakoutSettings.played == playedAfterLaunch, "breakout relaunch after reload is not counted again")
+
+	-- Breakout: finished games stay finished
+	Breakout.NewGame()
+	breakout = Breakout.game
+	breakout.state, breakout.lives = "lost", 0
+	loaded = BreakoutBubblesReloadBreakout(BreakoutBubblesDeepCopy(breakout))
+	Check(loaded.state == "lost" and loaded.lives == 0 and #loaded.balls == 0, "breakout lost game stays lost")
+	Breakout.NewGame()
+	breakout = Breakout.game
+	Breakout.StartLevel(#Breakout.levels)
+	for _, brick in ipairs(breakout.bricks) do
+		brick.health = 0
+	end
+	breakout.state = "won"
+	loaded = BreakoutBubblesReloadBreakout(BreakoutBubblesDeepCopy(breakout))
+	Check(loaded.state == "won" and loaded.aliveBricks == 0 and loaded.level == #Breakout.levels, "breakout won game stays won")
+
+	-- Breakout: broken saves start a new game
+	for _, breakSave in ipairs({
+		function(save) save.level = 99 end,
+		function(save) save.level = "two" end,
+		function(save) save.state = "paused" end,
+		function(save) save.lives = 0 end,
+		function(save) save.lives = 1.5 end,
+		function(save) save.score = -5 end,
+		function(save) save.paddleX = 0 / 0 end,
+		function(save) save.counted = nil end,
+		function(save) save.bricks = nil end,
+		function(save) save.bricks[4] = nil end,
+		function(save) save.bricks[4].health = 99 end,
+		function(save) save.bricks[4] = "brick" end,
+		function(save) for _, brick in ipairs(save.bricks) do brick.health = 0 end end,
+	}) do
+		Breakout.NewGame()
+		Breakout.game.score = 777
+		local save = BreakoutBubblesDeepCopy(Breakout.game)
+		breakSave(save)
+		local played = breakoutSettings.played
+		loaded = BreakoutBubblesReloadBreakout(save)
+		Check(loaded.score == 0 and loaded.state == "ready" and loaded.level == 1 and breakoutSettings.game == loaded, "breakout broken save starts a new game")
+		Check(breakoutSettings.played == played, "breakout fallback does not count a game")
+	end
+	loaded = BreakoutBubblesReloadBreakout(nil)
+	Check(loaded and loaded.state == "ready" and breakoutSettings.game == loaded, "breakout no save starts a new game")
+	loaded = BreakoutBubblesReloadBreakout("garbage")
+	Check(type(loaded) == "table" and loaded.state == "ready", "breakout non-table save starts a new game")
+
+	-- Spell Orbs: a ready game comes back unchanged
+	Bubbles.NewGame()
+	local orbs = Bubbles.game
+	Check(bubblesSaveSettings.game == orbs, "orbs new game is stored in the saved variables")
+	orbs.score, orbs.misses, orbs.angle = 90, 2, 0.3
+	orbs.grid[2][3] = 4
+	local loadedOrbs = BreakoutBubblesReloadBubbles(BreakoutBubblesDeepCopy(orbs))
+	Check(loadedOrbs ~= orbs and loadedOrbs == bubblesSaveSettings.game and loadedOrbs.state == "ready", "orbs save is restored")
+	Check(loadedOrbs.score == 90 and loadedOrbs.misses == 2 and loadedOrbs.angle == 0.3 and loadedOrbs.current == orbs.current and loadedOrbs.next == orbs.next, "orbs score, misses, aim and ammo restored")
+	Check(Bubbles.GetCell(2, 3) == 4 and Bubbles.GetCell(1, 1) == orbs.grid[1][1] and loadedOrbs.parity == orbs.parity, "orbs grid restored")
+
+	-- Spell Orbs: a shot in flight goes back to the shooter
+	Bubbles.NewGame()
+	orbs = Bubbles.game
+	local orbsPlayed = bubblesSaveSettings.played
+	Bubbles.Aim(0)
+	Check(Bubbles.Shoot(), "orbs shot fired")
+	Bubbles.Update(0.02)
+	Check(orbs.shot ~= nil and orbs.current == nil, "orbs shot still in flight")
+	local shotColor = orbs.shot.color
+	orbs.effects = { { kind = "bounce" } }
+	local revision = orbs.revision
+	loadedOrbs = BreakoutBubblesReloadBubbles(BreakoutBubblesDeepCopy(orbs))
+	Check(loadedOrbs.shot == nil and loadedOrbs.current == shotColor and #loadedOrbs.effects == 0, "orbs shot in flight returns as the current orb")
+	Check(loadedOrbs.state == "playing" and loadedOrbs.revision == revision and loadedOrbs.misses == 0, "orbs shot discarded without landing")
+	Check(not Bubbles.Update(0.05), "orbs nothing moves after a reload")
+	Check(bubblesSaveSettings.played == orbsPlayed + 1, "orbs load does not count a game")
+	Check(Bubbles.Shoot() and bubblesSaveSettings.played == orbsPlayed + 1, "orbs shot after reload is not counted again")
+
+	-- Spell Orbs: a lost game stays lost
+	Bubbles.NewGame()
+	orbs = Bubbles.game
+	orbs.state, orbs.current = "lost", nil
+	orbs.grid[Bubbles.MAX_ROWS + 1][1] = 2
+	loadedOrbs = BreakoutBubblesReloadBubbles(BreakoutBubblesDeepCopy(orbs))
+	Check(loadedOrbs.state == "lost" and not Bubbles.Shoot(), "orbs lost game stays lost")
+
+	-- Spell Orbs: broken saves start a new game
+	for _, breakSave in ipairs({
+		function(save) save.level = 0 end,
+		function(save) save.state = "paused" end,
+		function(save) save.score = "lots" end,
+		function(save) save.parity = 2 end,
+		function(save) save.misses = Bubbles.MISSES_PER_ROW end,
+		function(save) save.counted = nil end,
+		function(save) save.next = 9 end,
+		function(save) save.current = nil end,
+		function(save) save.current = 0 end,
+		function(save) save.shot = { color = 1 } end,
+		function(save) save.grid = nil end,
+		function(save) save.grid[5] = nil end,
+		function(save) save.grid[1][1] = 7 end,
+		function(save) save.grid[2][Bubbles.COLUMNS] = 1 end,
+		function(save) save.grid[1].extra = 1 end,
+		function(save) save.grid[Bubbles.MAX_ROWS + 1][1] = 1 end,
+		function(save) save.angle = nil end,
+	}) do
+		Bubbles.NewGame()
+		Bubbles.game.score = 777
+		local save = BreakoutBubblesDeepCopy(Bubbles.game)
+		breakSave(save)
+		local played = bubblesSaveSettings.played
+		loadedOrbs = BreakoutBubblesReloadBubbles(save)
+		Check(loadedOrbs.score == 0 and loadedOrbs.state == "ready" and loadedOrbs.level == 1 and bubblesSaveSettings.game == loadedOrbs, "orbs broken save starts a new game")
+		Check(bubblesSaveSettings.played == played, "orbs fallback does not count a game")
+	end
+	loadedOrbs = BreakoutBubblesReloadBubbles(nil)
+	Check(loadedOrbs and loadedOrbs.state == "ready" and bubblesSaveSettings.game == loadedOrbs, "orbs no save starts a new game")
+
+	-- Aim from an edited save is clamped
+	Bubbles.NewGame()
+	local save = BreakoutBubblesDeepCopy(Bubbles.game)
+	save.angle = 5
+	loadedOrbs = BreakoutBubblesReloadBubbles(save)
+	Check(loadedOrbs.angle == Bubbles.MAX_ANGLE, "orbs saved aim is clamped")
+end
+end
+
+do
+-- Blockfall and Snake saves; own function keeps the main chunk under the 200-local limit, the semicolon stops Lua from calling the previous line
+;(function()
+local function BlocksSnakeDeepCopy(value)
+	if type(value) ~= "table" then
+		return value
+	end
+	local copy = {}
+	for key, entry in pairs(value) do
+		copy[BlocksSnakeDeepCopy(key)] = BlocksSnakeDeepCopy(entry)
+	end
+	return copy
+end
+
+-- Simulates a reload: the saved variables come back as fresh copies.
+local function BlocksSnakeReload(module, settings, game)
+	settings.game = BlocksSnakeDeepCopy(game)
+	module.game = nil
+	module.Load()
+	return module.game
+end
+
+local function BlocksSnakeSameBoard(first, second)
+	for y = 1, PTT.Blocks.ROWS do
+		for x = 1, PTT.Blocks.COLUMNS do
+			if first[y][x] ~= second[y][x] then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+-- Blockfall
+local blocksSaveModule = PTT.Blocks
+local blocksSaveSettings = PTT.database.blocks
+blocksSaveModule.random = function() return 0 end
+
+blocksSaveSettings.game = nil
+blocksSaveModule.Load()
+Check(blocksSaveModule.game and blocksSaveSettings.game == blocksSaveModule.game and blocksSaveModule.game.state == "ready", "blocks: no save starts a new game")
+
+blocksSaveModule.NewGame()
+Check(blocksSaveSettings.game == blocksSaveModule.game, "blocks: a new game is stored in the settings")
+local blocksSaveGame = blocksSaveModule.game
+blocksSaveModule.Input("left")
+blocksSaveGame.board[blocksSaveModule.ROWS][1] = "T"
+blocksSaveGame.board[blocksSaveModule.ROWS][2] = "I"
+blocksSaveModule.Input("right")
+blocksSaveModule.Update(blocksSaveModule.START_INTERVAL)
+blocksSaveGame.score, blocksSaveGame.lines, blocksSaveGame.level = 1234, 12, 2
+local blocksPlayedBefore = blocksSaveSettings.played
+Check(blocksSaveGame.state == "playing", "blocks: game is running before the reload")
+
+local blocksLoaded = BlocksSnakeReload(blocksSaveModule, blocksSaveSettings, blocksSaveGame)
+Check(blocksLoaded ~= blocksSaveGame and blocksLoaded == blocksSaveSettings.game, "blocks: the saved game is restored")
+Check(blocksLoaded.state == "paused", "blocks: a running game comes back paused")
+Check(blocksLoaded.score == 1234 and blocksLoaded.lines == 12 and blocksLoaded.level == 2 and blocksLoaded.counted == true, "blocks: score, lines and level restored")
+Check(blocksLoaded.piece.kind == blocksSaveGame.piece.kind and blocksLoaded.piece.x == blocksSaveGame.piece.x
+	and blocksLoaded.piece.y == blocksSaveGame.piece.y and blocksLoaded.piece.rotation == blocksSaveGame.piece.rotation, "blocks: piece restored")
+Check(blocksLoaded.next == blocksSaveGame.next and #blocksLoaded.bag == #blocksSaveGame.bag, "blocks: next piece and bag restored")
+Check(BlocksSnakeSameBoard(blocksLoaded.board, blocksSaveGame.board), "blocks: board restored")
+Check(blocksSaveSettings.played == blocksPlayedBefore, "blocks: loading does not count a game")
+
+-- Resuming continues the same game without counting it again.
+local blocksPieceY = blocksLoaded.piece.y
+Check(not blocksSaveModule.Update(5) and blocksLoaded.piece.y == blocksPieceY, "blocks: the paused piece does not fall")
+Check(blocksSaveModule.Input("left") and blocksLoaded.state == "playing" and blocksSaveSettings.played == blocksPlayedBefore, "blocks: a key resumes without counting")
+Check(blocksSaveModule.Update(blocksSaveModule.GetInterval()) and blocksLoaded.piece.y == blocksPieceY + 1, "blocks: the piece falls again after resuming")
+Check(blocksSaveModule.HardDrop() and blocksLoaded.board[blocksSaveModule.ROWS - 1] ~= nil, "blocks: a loaded game can lock pieces")
+
+-- A paused or ready game keeps its state.
+blocksSaveModule.NewGame()
+Check(BlocksSnakeReload(blocksSaveModule, blocksSaveSettings, blocksSaveModule.game).state == "ready", "blocks: ready stays ready")
+
+-- Lost stays lost, even with the last piece overlapping the stack.
+blocksSaveModule.NewGame()
+blocksSaveGame = blocksSaveModule.game
+blocksSaveModule.Input("left")
+for y = 1, blocksSaveModule.ROWS do
+	for x = 1, blocksSaveModule.COLUMNS - 1 do
+		blocksSaveGame.board[y][x] = "O"
+	end
+end
+blocksSaveModule.HardDrop()
+Check(blocksSaveGame.state == "lost", "blocks: a full stack loses")
+blocksPlayedBefore = blocksSaveSettings.played
+blocksLoaded = BlocksSnakeReload(blocksSaveModule, blocksSaveSettings, blocksSaveGame)
+Check(blocksLoaded.state == "lost" and blocksLoaded.score == blocksSaveGame.score, "blocks: lost stays lost")
+Check(not blocksSaveModule.Input("left") and blocksSaveSettings.played == blocksPlayedBefore, "blocks: a lost game ignores keys after loading")
+
+-- Broken saves fall back to a new game.
+local function BlocksSnakeBrokenBlocks(label, breakGame)
+	blocksSaveModule.NewGame()
+	blocksSaveModule.Input("left")
+	local broken = BlocksSnakeDeepCopy(blocksSaveModule.game)
+	broken = breakGame(broken) or broken
+	local playedBefore = blocksSaveSettings.played
+	blocksSaveSettings.game = broken
+	local ok, message = pcall(blocksSaveModule.Load)
+	local game = blocksSaveModule.game
+	Check(ok and game ~= broken and game.state == "ready" and game.score == 0 and blocksSaveSettings.game == game
+		and blocksSaveSettings.played == playedBefore, "blocks: broken save (" .. label .. ") starts a new game" .. (ok and "" or ": " .. tostring(message)))
+end
+BlocksSnakeBrokenBlocks("not a table", function() return "x" end)
+BlocksSnakeBrokenBlocks("missing board", function(game) game.board = nil end)
+BlocksSnakeBrokenBlocks("missing row", function(game) game.board[5] = nil end)
+BlocksSnakeBrokenBlocks("unknown cell", function(game) game.board[blocksSaveModule.ROWS][1] = "X" end)
+BlocksSnakeBrokenBlocks("missing piece", function(game) game.piece = nil end)
+BlocksSnakeBrokenBlocks("unknown piece kind", function(game) game.piece.kind = "Q" end)
+BlocksSnakeBrokenBlocks("rotation out of range", function(game) game.piece.rotation = 4 end)
+BlocksSnakeBrokenBlocks("fractional position", function(game) game.piece.x = 2.5 end)
+BlocksSnakeBrokenBlocks("piece outside the field", function(game) game.piece.x = -1 end)
+BlocksSnakeBrokenBlocks("piece inside the stack", function(game)
+	for x = 1, blocksSaveModule.COLUMNS do
+		game.board[game.piece.y + 1][x] = "O"
+	end
+end)
+BlocksSnakeBrokenBlocks("unknown next", function(game) game.next = 3 end)
+BlocksSnakeBrokenBlocks("bad bag entry", function(game) game.bag[1] = "W" end)
+BlocksSnakeBrokenBlocks("unknown state", function(game) game.state = "won" end)
+BlocksSnakeBrokenBlocks("negative score", function(game) game.score = -5 end)
+BlocksSnakeBrokenBlocks("level zero", function(game) game.level = 0 end)
+BlocksSnakeBrokenBlocks("string timer", function(game) game.timer = "1" end)
+BlocksSnakeBrokenBlocks("NaN lock timer", function(game) game.lockTimer = 0 / 0 end)
+BlocksSnakeBrokenBlocks("missing counted", function(game) game.counted = nil end)
+
+-- Snake
+local snakeSaveModule = PTT.Snake
+local snakeSaveSettings = PTT.database.snake
+snakeSaveModule.random = function() return 0 end
+
+snakeSaveSettings.game = nil
+snakeSaveModule.Load()
+Check(snakeSaveModule.game and snakeSaveSettings.game == snakeSaveModule.game and snakeSaveModule.game.state == "ready", "snake: no save starts a new game")
+
+snakeSaveModule.NewGame()
+Check(snakeSaveSettings.game == snakeSaveModule.game, "snake: a new game is stored in the settings")
+local snakeSaveGame = snakeSaveModule.game
+local snakeSaveHead = snakeSaveGame.segments[1]
+snakeSaveGame.food = { x = snakeSaveHead.x + 1, y = snakeSaveHead.y }
+snakeSaveModule.Steer("right")
+snakeSaveModule.Update(snakeSaveModule.START_INTERVAL)
+snakeSaveModule.Steer("up")
+local snakePlayedBefore = snakeSaveSettings.played
+Check(snakeSaveGame.state == "playing" and snakeSaveGame.eaten == 1 and #snakeSaveGame.queue == 1, "snake: game is running before the reload")
+
+local snakeLoaded = BlocksSnakeReload(snakeSaveModule, snakeSaveSettings, snakeSaveGame)
+Check(snakeLoaded ~= snakeSaveGame and snakeLoaded == snakeSaveSettings.game, "snake: the saved game is restored")
+Check(snakeLoaded.state == "paused", "snake: a running game comes back paused")
+Check(snakeLoaded.score == snakeSaveGame.score and snakeLoaded.eaten == 1 and snakeLoaded.moves == snakeSaveGame.moves
+	and snakeLoaded.direction == "right" and snakeLoaded.queue[1] == "up" and snakeLoaded.counted == true, "snake: score, direction and queue restored")
+local snakeSameSegments = #snakeLoaded.segments == #snakeSaveGame.segments
+for index, segment in ipairs(snakeSaveGame.segments) do
+	local loadedSegment = snakeLoaded.segments[index]
+	snakeSameSegments = snakeSameSegments and loadedSegment.x == segment.x and loadedSegment.y == segment.y
+end
+Check(snakeSameSegments, "snake: segments restored")
+Check(snakeLoaded.food.x == snakeSaveGame.food.x and snakeLoaded.food.y == snakeSaveGame.food.y, "snake: food restored")
+Check(snakeSaveSettings.played == snakePlayedBefore, "snake: loading does not count a game")
+
+local snakeHeadX = snakeLoaded.segments[1].x
+Check(not snakeSaveModule.Update(1) and snakeLoaded.segments[1].x == snakeHeadX, "snake: the paused snake does not move")
+Check(snakeSaveModule.TogglePause() and snakeLoaded.state == "playing" and snakeSaveSettings.played == snakePlayedBefore, "snake: resuming does not count")
+Check(snakeSaveModule.Update(snakeSaveModule.GetInterval()) and snakeLoaded.direction == "up", "snake: the loaded queue is applied")
+
+-- Lost stays lost and won stays won.
+snakeSaveModule.NewGame()
+snakeSaveGame = snakeSaveModule.game
+snakeSaveModule.Steer("right")
+for _ = 1, snakeSaveModule.COLUMNS do
+	snakeSaveModule.Update(snakeSaveModule.MIN_INTERVAL + snakeSaveModule.START_INTERVAL)
+end
+Check(snakeSaveGame.state == "lost", "snake: hitting the wall loses")
+snakePlayedBefore = snakeSaveSettings.played
+snakeLoaded = BlocksSnakeReload(snakeSaveModule, snakeSaveSettings, snakeSaveGame)
+Check(snakeLoaded.state == "lost" and snakeLoaded.score == snakeSaveGame.score, "snake: lost stays lost")
+Check(not snakeSaveModule.Steer("up") and snakeSaveSettings.played == snakePlayedBefore, "snake: a lost game ignores keys after loading")
+
+snakeSaveModule.NewGame()
+snakeSaveGame = snakeSaveModule.game
+snakeSaveGame.state, snakeSaveGame.counted, snakeSaveGame.food = "won", true, nil
+Check(BlocksSnakeReload(snakeSaveModule, snakeSaveSettings, snakeSaveGame).state == "won", "snake: won stays won")
+
+-- Broken saves fall back to a new game.
+local function BlocksSnakeBrokenSnake(label, breakGame)
+	snakeSaveModule.NewGame()
+	snakeSaveModule.Steer("up")
+	local broken = BlocksSnakeDeepCopy(snakeSaveModule.game)
+	broken = breakGame(broken) or broken
+	local playedBefore = snakeSaveSettings.played
+	snakeSaveSettings.game = broken
+	local ok, message = pcall(snakeSaveModule.Load)
+	local game = snakeSaveModule.game
+	Check(ok and game ~= broken and game.state == "ready" and game.score == 0 and snakeSaveSettings.game == game
+		and snakeSaveSettings.played == playedBefore, "snake: broken save (" .. label .. ") starts a new game" .. (ok and "" or ": " .. tostring(message)))
+end
+BlocksSnakeBrokenSnake("not a table", function() return 42 end)
+BlocksSnakeBrokenSnake("missing segments", function(game) game.segments = nil end)
+BlocksSnakeBrokenSnake("no segments", function(game) game.segments = {} end)
+BlocksSnakeBrokenSnake("segment outside", function(game) game.segments[1].x = snakeSaveModule.COLUMNS + 1 end)
+BlocksSnakeBrokenSnake("segment not a table", function(game) game.segments[2] = "x" end)
+BlocksSnakeBrokenSnake("detached segment", function(game) game.segments[3] = { x = 1, y = 1 } end)
+BlocksSnakeBrokenSnake("overlapping segments", function(game) game.segments[3] = { x = game.segments[1].x, y = game.segments[1].y } end)
+BlocksSnakeBrokenSnake("food on the snake", function(game) game.food = { x = game.segments[2].x, y = game.segments[2].y } end)
+BlocksSnakeBrokenSnake("food outside", function(game) game.food = { x = 0, y = 1 } end)
+BlocksSnakeBrokenSnake("missing food while playing", function(game) game.food = nil end)
+BlocksSnakeBrokenSnake("unknown direction", function(game) game.direction = "north" end)
+BlocksSnakeBrokenSnake("bad queue entry", function(game) game.queue = { "sideways" } end)
+BlocksSnakeBrokenSnake("queue too long", function(game) game.queue = { "up", "left", "down" } end)
+BlocksSnakeBrokenSnake("unknown state", function(game) game.state = "dead" end)
+BlocksSnakeBrokenSnake("fractional score", function(game) game.score = 1.5 end)
+BlocksSnakeBrokenSnake("negative timer", function(game) game.timer = -1 end)
+BlocksSnakeBrokenSnake("infinite timer", function(game) game.timer = math.huge end)
+BlocksSnakeBrokenSnake("missing counted", function(game) game.counted = "yes" end)
+end)()
+end
+
 print(failures == 0 and "MINIGAMES OK" or (failures .. " FAILURES"))
 os.exit(failures == 0 and 0 or 1)

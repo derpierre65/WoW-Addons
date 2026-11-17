@@ -146,11 +146,9 @@ function Memory.NewGame(difficultyId)
 		pairsFound = 0,
 		elapsed = 0,
 	}
+	-- The running game lives in the saved variables, so it survives a reload.
+	settings.game = Memory.game
 	return Memory.game
-end
-
-function Memory.Load()
-	Memory.NewGame()
 end
 
 local function ResolvePending(game)
@@ -158,6 +156,127 @@ local function ResolvePending(game)
 		game.faceUp[game.pending[1]] = nil
 		game.faceUp[game.pending[2]] = nil
 		game.pending = nil
+	end
+	game.pendingTimer = nil
+end
+
+local function IsWhole(value, minimum, maximum)
+	return type(value) == "number" and value == math.floor(value) and value >= minimum and (not maximum or value <= maximum)
+end
+
+-- Every key a card index and every value true.
+local function IsCardSet(set, cardCount)
+	if type(set) ~= "table" then
+		return false
+	end
+	for index, value in pairs(set) do
+		if value ~= true or not IsWhole(index, 1, cardCount) then
+			return false
+		end
+	end
+	return true
+end
+
+local function FindDifficulty(id)
+	for _, difficulty in ipairs(Memory.difficulties) do
+		if difficulty.id == id then
+			return difficulty
+		end
+	end
+	return nil
+end
+
+-- Saved data may come from an older version or be edited by hand.
+local function IsValidSave(game)
+	if type(game) ~= "table" or type(game.difficulty) ~= "table" or type(game.symbols) ~= "table" then
+		return false
+	end
+	local difficulty = FindDifficulty(game.difficulty.id)
+	if not difficulty or not IsWhole(game.pairs, 1, difficulty.pairs) then
+		return false
+	end
+	if game.state ~= "ready" and game.state ~= "playing" and game.state ~= "won" then
+		return false
+	end
+	if not (IsWhole(game.moves, 0) and IsWhole(game.mismatches, 0) and IsWhole(game.pairsFound, 0, game.pairs)) then
+		return false
+	end
+	if type(game.elapsed) ~= "number" or not (game.elapsed >= 0 and game.elapsed < math.huge) then
+		return false
+	end
+
+	local cardCount = game.pairs * 2
+	if #game.symbols ~= cardCount then
+		return false
+	end
+	local counts = {}
+	for index = 1, cardCount do
+		local symbol = game.symbols[index]
+		if type(symbol) ~= "string" then
+			return false
+		end
+		counts[symbol] = (counts[symbol] or 0) + 1
+	end
+	for _, count in pairs(counts) do
+		if count ~= 2 then
+			return false
+		end
+	end
+
+	if not IsCardSet(game.faceUp, cardCount) or not IsCardSet(game.matched, cardCount) then
+		return false
+	end
+	local matchedCount, matchedBySymbol = 0, {}
+	for index in pairs(game.matched) do
+		matchedCount = matchedCount + 1
+		local symbol = game.symbols[index]
+		matchedBySymbol[symbol] = (matchedBySymbol[symbol] or 0) + 1
+	end
+	for _, count in pairs(matchedBySymbol) do
+		if count ~= 2 then
+			return false
+		end
+	end
+	if matchedCount ~= game.pairsFound * 2 or (game.state == "won") ~= (game.pairsFound == game.pairs) then
+		return false
+	end
+	if game.state == "ready" and (game.moves > 0 or matchedCount > 0 or next(game.faceUp)) then
+		return false
+	end
+
+	if game.firstPick ~= nil and (not IsWhole(game.firstPick, 1, cardCount) or game.matched[game.firstPick]) then
+		return false
+	end
+	if game.pending ~= nil then
+		local pending = game.pending
+		if type(pending) ~= "table" or not IsWhole(pending[1], 1, cardCount) or not IsWhole(pending[2], 1, cardCount)
+			or game.matched[pending[1]] or game.matched[pending[2]] then
+			return false
+		end
+	end
+	return true
+end
+
+function Memory.Load()
+	local saved = GetSettings().game
+	if not IsValidSave(saved) then
+		Memory.NewGame()
+		return
+	end
+	Memory.game = saved
+	saved.difficulty = FindDifficulty(saved.difficulty.id)
+	saved.columns = Memory.GetColumns(#saved.symbols)
+	-- The wrong pair would have turned back during the reload.
+	ResolvePending(saved)
+	for index in pairs(saved.faceUp) do
+		if not saved.matched[index] and index ~= saved.firstPick then
+			saved.faceUp[index] = nil
+		end
+	end
+	if saved.state == "playing" and saved.firstPick then
+		saved.faceUp[saved.firstPick] = true
+	elseif saved.state ~= "playing" then
+		saved.firstPick = nil
 	end
 end
 
