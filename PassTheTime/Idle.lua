@@ -11,7 +11,10 @@ Idle.PROFESSION_COST_STEP = 25
 Idle.TIER_DAMAGE_BONUS = 0.03
 Idle.MILESTONE_START = 200
 Idle.MILESTONE_STEP = 25
-Idle.MILESTONE_FACTOR = 4
+-- Below the hero cost growth per step (1.05^25 ≈ 3.4), so damage cannot outrun the price.
+Idle.MILESTONE_FACTOR = 2.5
+-- Weapon training uses the same milestone levels with a much smaller factor.
+Idle.CLICK_MILESTONE_FACTOR = 1.55
 Idle.MAX_TICK = 5
 Idle.FIGHT_INTERVAL = 0.2
 Idle.MAX_CLICKS_PER_SECOND = 20
@@ -20,10 +23,11 @@ Idle.MONSTER_BASE_HEALTH = 10
 Idle.GOLD_PER_HEALTH_BASE = 1 / 15
 Idle.GOLD_VARIATION = 0.25
 Idle.MONSTER_HEALTH_GROWTH = 1.55
-Idle.GOLD_PER_HEALTH_GROWTH = 1
-Idle.BOSS_HEALTH_FACTOR = 10
+-- Above 1 so later enemies pay more per health; otherwise milestones below the cost growth hit a wall (see idle_simulation.lua).
+Idle.GOLD_PER_HEALTH_GROWTH = 1.1
+Idle.BOSS_HEALTH_FACTOR = 8
 Idle.BOSS_TIME_LIMIT = 30
-Idle.BOSS_GOLD_MULTIPLIER = 10
+Idle.BOSS_GOLD_MULTIPLIER = 8
 Idle.KILLS_TO_UNLOCK = 10
 Idle.BOSS_KILLS_TO_UNLOCK = 5
 
@@ -118,7 +122,7 @@ for kind, list in pairs(Idle.definitions) do
 end
 
 local STATE_KEYS = { ally = "allies", upgrade = "upgrades", profession = "professions" }
-local GROWTH = { ally = 1.05, upgrade = 1.05 }
+local GROWTH = { ally = 1.05, upgrade = 1.045 }
 
 -- Every hero has five spells and the click upgrade six, bought in order once the hero reaches the level.
 Idle.SPELL_LEVELS = { 10, 25, 50, 75, 100, 150 }
@@ -437,11 +441,11 @@ end
 ---------------------------------------------------------------------------
 
 -- Heroes multiply their damage at level MILESTONE_START and then every MILESTONE_STEP levels.
-function Idle.GetMilestoneMultiplier(level)
+function Idle.GetMilestoneMultiplier(level, factor)
 	if level < Idle.MILESTONE_START then
 		return 1
 	end
-	return Idle.MILESTONE_FACTOR ^ (math.floor((level - Idle.MILESTONE_START) / Idle.MILESTONE_STEP) + 1)
+	return (factor or Idle.MILESTONE_FACTOR) ^ (math.floor((level - Idle.MILESTONE_START) / Idle.MILESTONE_STEP) + 1)
 end
 
 -- Damage of one hero of this kind; only spells and milestones raise it.
@@ -511,9 +515,11 @@ function Idle.GetDamagePerSecond()
 	return Idle.GetBaseDamagePerSecond() * Idle.GetDamageMultiplier()
 end
 
-function Idle.GetClickDamage()
-	local level = Idle.GetOwned("upgrade", "click")
-	local base = 1 + level * (1 + level * 0.05) + Idle.GetBaseDamagePerSecond() * Idle.GetClickShareSpellBonus()
+-- level defaults to the owned weapon training level; pass another one to preview a purchase.
+function Idle.GetClickDamage(level)
+	level = level or Idle.GetOwned("upgrade", "click")
+	local training = (1 + level * (1 + level * 0.05)) * Idle.GetMilestoneMultiplier(level, Idle.CLICK_MILESTONE_FACTOR)
+	local base = training + Idle.GetBaseDamagePerSecond() * Idle.GetClickShareSpellBonus()
 	return base * Idle.GetDamageMultiplier() * (1 + Idle.GetProfessionBonus("click")) * (1 + Idle.GetClickSpellBonus())
 end
 
@@ -523,7 +529,7 @@ end
 
 function Idle.GetMonster(index)
 	local definition = Idle.monsterDefinitions[index]
-	-- Clicker Heroes curve: 10, 26, 45, 68, boss 977, 140, 199 ...
+	-- Clicker Heroes curve: 10, 26, 45, 68, boss 781, 140, 199 ...
 	local tier = index - 1
 	local tierHealth = Idle.MONSTER_BASE_HEALTH * (tier + Idle.MONSTER_HEALTH_GROWTH ^ tier)
 	local health = math.ceil(tierHealth)

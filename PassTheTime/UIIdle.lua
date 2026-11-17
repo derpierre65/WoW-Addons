@@ -33,7 +33,7 @@ local SPELL_ICONS = {
 local ENEMY_WIDTH = 320
 local ENEMY_X = UI.contentWidth - ENEMY_WIDTH
 local LIST_WIDTH = ENEMY_X - 14
-local AMOUNTS = { 1, 10, 100, "max" }
+local AMOUNTS = { 1, 5, 10, 25, 100, "max" }
 
 local function GetState()
 	return PTT.database.idle
@@ -71,12 +71,14 @@ local function ResolveAmount(kind, definition)
 	return math.min(mode, capacity)
 end
 
-local function GetDetailText(kind, definition)
+local function GetDetailText(kind, definition, amount)
 	local owned = Idle.GetOwned(kind, definition.id)
 	local gray = "  |cff999999%s|r"
 
 	if kind == "upgrade" then
-		return string.format(L.clickDamage, PTT.FormatNumber(Idle.GetClickDamage()))
+		local current = Idle.GetClickDamage()
+		local gain = Idle.GetClickDamage(owned + amount) - current
+		return string.format(L.clickDamage, PTT.FormatNumber(current)) .. string.format(gray, string.format(L.clickDamageGain, PTT.FormatNumber(gain)))
 	elseif kind == "ally" then
 		local multiplier = Idle.GetDamageMultiplier()
 		local current = PTT.FormatNumber(Idle.GetAllyDamage(definition) * multiplier) .. " " .. L.damagePerSecond
@@ -622,7 +624,7 @@ local function BuildIdleView(parent)
 					name = name .. "  |cff999999" .. string.format(L.level, Idle.GetOwned(kind, definition.id)) .. "|r"
 				end
 				row.nameLabel:SetText(name)
-				row.detailLabel:SetText(GetDetailText(kind, definition))
+				row.detailLabel:SetText(GetDetailText(kind, definition, row.amount))
 
 				if row.amount == 0 then
 					row.buyButton:SetText(L.maxLevel)

@@ -1,4 +1,4 @@
--- Run from the workspace root: lua __tests__/PassTheTime/idle_test.lua [simulate]
+-- Run from the workspace root: lua __tests__/PassTheTime/idle_test.lua (balance simulation: idle_simulation.lua)
 local PTT = {}
 assert(loadfile("PassTheTime/Localization.lua"))("PassTheTime", PTT)
 assert(loadfile("PassTheTime/Idle.lua"))("PassTheTime", PTT)
@@ -341,19 +341,19 @@ Near(Idle.GetIncome(), 10 * scout.damage * monster.gold / monster.health, "incom
 -- Enemy health curve: first enemy 10, first boss around 800
 FreshDatabase()
 Near(Idle.GetMonster(1).health, 10, "first enemy has 10 health")
-Check(Idle.GetMonster(5).boss and Idle.GetMonster(5).health == 977, "first boss has 977 health like in Clicker Heroes (" .. Idle.GetMonster(5).health .. ")")
+Check(Idle.GetMonster(5).boss and Idle.GetMonster(5).health == 781, "first boss has 781 health (" .. Idle.GetMonster(5).health .. ")")
 Check(Idle.GetMonster(5).health > Idle.GetMonster(4).health * 10, "bosses have far more health than normal enemies")
 
-local expectedHealth = { 10, 26, 45, 68, 977, 140, 199 }
+local expectedHealth = { 10, 26, 45, 68, 781, 140, 199 }
 for index, expected in ipairs(expectedHealth) do
 	Check(Idle.GetMonster(index).health == expected, "enemy " .. index .. " has " .. expected .. " health (got " .. Idle.GetMonster(index).health .. ")")
 end
 
--- Gold per kill: about a fifteenth of the enemy's health, a bit random
+-- Gold per kill: a fifteenth of the enemy's health, x1.1 per level, a bit random
 FreshDatabase()
 local seventeen = Idle.GetMonster(17)
-Check(math.abs(seventeen.gold - seventeen.health / 15) < 1, "gold is health divided by 15 (" .. seventeen.gold .. " vs " .. seventeen.health .. ")")
-Check(seventeen.gold > 600 and seventeen.gold < 1000, "a level 17 enemy pays around 750 gold")
+Check(math.abs(seventeen.gold - seventeen.health / 15 * 1.1 ^ 16) < 1, "gold is health / 15 * 1.1 per level (" .. seventeen.gold .. " vs " .. seventeen.health .. ")")
+Check(seventeen.gold > 3000 and seventeen.gold < 4000, "a level 17 enemy pays around 3450 gold")
 
 local function GoldForRoll(roll)
 	FreshDatabase()
@@ -469,11 +469,18 @@ Near(Idle.GetAllyDamage(recruit), 25 * recruit.damage * 3 * 1.1, "all-heroes bon
 Check(Idle.GetDamagePerSecond() > damageBefore, "spells raise total damage")
 
 Check(Idle.GetMilestoneMultiplier(199) == 1, "no milestone below 200")
-Check(Idle.GetMilestoneMultiplier(200) == 4 and Idle.GetMilestoneMultiplier(224) == 4, "x4 at level 200")
-Check(Idle.GetMilestoneMultiplier(225) == 16 and Idle.GetMilestoneMultiplier(250) == 64, "x4 every 25 levels")
+Check(Idle.GetMilestoneMultiplier(200) == 2.5 and Idle.GetMilestoneMultiplier(224) == 2.5, "x2.5 at level 200")
+Check(Idle.GetMilestoneMultiplier(225) == 6.25 and Idle.GetMilestoneMultiplier(250) == 15.625, "x2.5 every 25 levels")
 FreshDatabase()
 PTT.database.idle.allies.recruit = 200
-Near(Idle.GetAllyDamage(recruit), 200 * recruit.damage * 4, "milestone multiplies hero damage")
+Near(Idle.GetAllyDamage(recruit), 200 * recruit.damage * 2.5, "milestone multiplies hero damage")
+PTT.database.idle.upgrades.click = 199
+Near(Idle.GetClickDamage(), 1 + 199 * (1 + 199 * 0.05), "no click milestone below 200")
+PTT.database.idle.upgrades.click = 200
+Near(Idle.GetClickDamage(), (1 + 200 * (1 + 200 * 0.05)) * 1.55, "click milestone is x1.55 at level 200")
+PTT.database.idle.upgrades.click = 225
+Near(Idle.GetClickDamage(), (1 + 225 * (1 + 225 * 0.05)) * 1.55 ^ 2, "click milestone repeats every 25 levels")
+Near(Idle.GetClickDamage(250), (1 + 250 * (1 + 250 * 0.05)) * 1.55 ^ 3, "click damage preview at another level")
 
 FreshDatabase()
 local seenAll = false
@@ -542,73 +549,5 @@ Check(PTT.FormatDuration(3725) == "1:02:05", "duration hours")
 Check(PTT.FormatDuration(65) == "1:05", "duration minutes")
 
 print(failures == 0 and "IDLE OK" or (failures .. " FAILURES"))
-
--- Balance simulation: a greedy player over one prestige period.
-if arg and arg[1] == "simulate" then
-	FreshDatabase()
-	state = PTT.database.idle
-
-	local CLICKS_PER_SECOND = 4
-
-	-- The best purchase by payback time, counting click damage at the bot's click rate.
-	local function BestPurchase()
-		local best
-		for _, definition in ipairs(Idle.definitions.ally) do
-			local gain = Idle.GetAllyUnitDamage(definition) * Idle.GetDamageMultiplier()
-			local score = Idle.GetCost("ally", definition, 1) / gain
-			if not best or score < best.score then
-				best = { kind = "ally", definition = definition, score = score }
-			end
-		end
-
-		local before = Idle.GetClickDamage()
-		state.upgrades.click = (state.upgrades.click or 0) + 1
-		local gain = (Idle.GetClickDamage() - before) * CLICKS_PER_SECOND
-		state.upgrades.click = state.upgrades.click - 1
-		local score = Idle.GetCost("upgrade", click, 1) / gain
-		if score < best.score then
-			best = { kind = "upgrade", definition = click, score = score }
-		end
-		return best
-	end
-
-
-	-- Fight the strongest monster that dies within a few seconds.
-	local function ChooseMonster()
-		local dps = Idle.GetDamagePerSecond() + Idle.GetClickDamage() * 2
-		local choice = 1
-		for index = 1, math.min(state.unlocked, Idle.GetMonsterCount()) do
-			local monster = Idle.GetMonster(index)
-			if monster.health / dps <= (monster.boss and Idle.BOSS_TIME_LIMIT * 0.7 or 4) then
-				choice = index
-			end
-		end
-		Idle.SelectMonster(choice)
-	end
-
-	for second = 1, 10 * 3600 do
-		if second % 20 == 1 then
-			ChooseMonster()
-		end
-
-		for _ = 1, CLICKS_PER_SECOND do
-			Idle.Click()
-		end
-		Idle.Tick(1)
-
-		while true do
-			local purchase = BestPurchase()
-			if state.gold < Idle.GetCost(purchase.kind, purchase.definition, 1) then
-				break
-			end
-			Idle.Buy(purchase.kind, purchase.definition, 1)
-		end
-
-		if second == 60 or second == 600 or second == 1800 or second == 3600 or second == 7200 or second == 18000 or second == 36000 then
-			print(string.format("%5.1fmin  tier %2d  monster %2d  dps %-9s  runGold %-9s  kills %-6d  prestigeGain %d",
-				second / 60, state.unlocked, state.monsterIndex, PTT.FormatNumber(Idle.GetDamagePerSecond()), PTT.FormatNumber(state.runGold), state.kills, Idle.GetPrestigeGain()))
-		end
-	end
-end
 
 os.exit(failures == 0 and 0 or 1)
