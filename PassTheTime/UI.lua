@@ -51,6 +51,8 @@ local GROUPS = {
 		sections = {
 			{
 				label = "navGames",
+				-- Ordered by the translated name, which differs per language.
+				sortByLabel = true,
 				entries = {
 					{ label = "game2048", view = "game2048" },
 					{ label = "hangman", view = "hangman" },
@@ -464,6 +466,11 @@ function UI.CreateWindow()
 			sectionLabel:SetPoint("TOPLEFT", 12, offsetY)
 			offsetY = offsetY - 20
 
+			if section.sortByLabel then
+				table.sort(section.entries, function(first, second)
+					return L[first.label]:lower() < L[second.label]:lower()
+				end)
+			end
 			for _, entry in ipairs(section.entries) do
 				entry.id = entry.view .. (entry.tab and (":" .. entry.tab) or "")
 				entry.group = group
