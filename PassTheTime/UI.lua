@@ -59,6 +59,7 @@ local GROUPS = {
 					{ label = "snake", view = "snake" },
 					{ label = "blocks", view = "blocks" },
 					{ label = "bubbles", view = "bubbles" },
+					{ label = "gems", view = "gems" },
 					{ label = "memory", view = "memory" },
 					{ label = "sudoku", view = "sudoku" },
 					{ label = "yahtzee", view = "yahtzee" },

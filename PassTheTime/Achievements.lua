@@ -230,6 +230,11 @@ AddAll({
 	Define("bubbles1", "minigames", 5, function() return PTT.database.bubbles.played end, 1),
 	Define("bubblesDrop10", "minigames", 10, function() return PTT.database.bubbles.biggestDrop end, 10),
 	Define("bubblesLevel3", "minigames", 15, function() return PTT.database.bubbles.bestLevel end, 3),
+
+	Define("gems1", "minigames", 5, function() return PTT.database.gems.played end, 1),
+	Define("gemsCombo5", "minigames", 10, function() return PTT.database.gems.bestCombo end, 5),
+	Define("gemsPrism", "minigames", 10, function() return PTT.database.gems.prismsCreated end, 1),
+	Define("gemsLevel5", "minigames", 15, function() return PTT.database.gems.bestLevel end, 5),
 })
 
 -- Per hero: one spell bought, and all of its spells bought. Name and description are templates filled with the hero name.

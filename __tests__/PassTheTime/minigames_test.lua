@@ -18,6 +18,7 @@ Load("PassTheTime/Bubbles.lua")
 Load("PassTheTime/Memory.lua")
 Load("PassTheTime/Sudoku.lua")
 Load("PassTheTime/Yahtzee.lua")
+Load("PassTheTime/Gems.lua")
 
 local function FreshDatabase()
 	PTT.database = {
@@ -29,6 +30,7 @@ local function FreshDatabase()
 		memory = { difficulty = "easy", played = 0, won = 0, perfectWins = 0, bestTimes = {}, bestMoves = {}, wonBy = {} },
 		sudoku = { difficulty = "easy", played = 0, won = 0, flawlessWins = 0, pureWins = 0, bestTimes = {}, wonBy = {} },
 		yahtzee = { completed = 0, highScore = 0, yahtzees = 0, bonuses = 0, played = 0 },
+		gems = { played = 0, highScore = 0, bestLevel = 0, bestCombo = 0, gemsCleared = 0, prismsCreated = 0 },
 	}
 end
 FreshDatabase()
@@ -1138,6 +1140,372 @@ end
 Check(orbs.state == "lost", "a bubble below the line ends the game")
 Check(bubblesSettings.highScore >= 4321, "high score stored")
 Check(not Bubbles.Shoot(), "no shot after the game")
+
+---------------------------------------------------------------------------
+-- Gem Swap
+---------------------------------------------------------------------------
+
+local Gems = PTT.Gems
+local gemsSettings = PTT.database.gems
+local gemSeed = 4242
+Gems.random = function(range)
+	gemSeed = (gemSeed * 1103515245 + 12345) % 2147483648
+	return gemSeed % range + 1
+end
+local GemIndex = Gems.Index
+
+-- Five colors without a match or a move; color 6 is free to build test moves with.
+local function StuckBoard(game)
+	game.board = {}
+	for row = 1, Gems.SIZE do
+		for column = 1, Gems.SIZE do
+			game.nextId = game.nextId + 1
+			game.board[GemIndex(row, column)] = { id = game.nextId, color = ((column - 1) * 2 + (row - 1) * 3) % 5 + 1 }
+		end
+	end
+	return game.board
+end
+
+local function SetGem(board, row, column, color, special)
+	board[GemIndex(row, column)].color = color
+	board[GemIndex(row, column)].special = special
+end
+
+local function CountColor(board, color)
+	local count = 0
+	for index = 1, Gems.SIZE * Gems.SIZE do
+		if board[index] and board[index].color == color then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+local function IsFull(board)
+	for index = 1, Gems.SIZE * Gems.SIZE do
+		if not board[index] then
+			return false
+		end
+	end
+	return true
+end
+
+local function ResolveSteps()
+	local steps = {}
+	local step = Gems.ResolveStep()
+	while step do
+		steps[#steps + 1] = step
+		step = Gems.ResolveStep()
+	end
+	return steps
+end
+
+local function FirstOfKind(steps, kind)
+	for _, step in ipairs(steps) do
+		if step.kind == kind then
+			return step
+		end
+	end
+end
+
+-- New game
+local gems = Gems.NewGame()
+Check(IsFull(gems.board) and not Gems.HasAnyMatch(gems.board) and Gems.FindMove(gems.board), "new board is full, calm and playable")
+Check(gems.level == 1 and gems.moves == Gems.GetMoves(1) and gems.target == Gems.GetTarget(1) and gems.state == "ready", "new game starts at level 1")
+local tooManyColors = false
+for index = 1, 64 do
+	tooManyColors = tooManyColors or gems.board[index].color > gems.colors
+end
+Check(not tooManyColors, "only the colors of the level")
+
+-- Swaps that do not count
+local board = StuckBoard(gems)
+Check(Gems.FindMove(board) == nil and not Gems.HasAnyMatch(board), "test board is stuck")
+Check(Gems.Swap(GemIndex(1, 1), GemIndex(1, 3)) == false and Gems.Swap(GemIndex(1, 8), GemIndex(2, 1)) == false, "only neighbors swap")
+local firstId = board[1].id
+Check(Gems.Swap(1, 2) == "invalid" and board[1].id == firstId and gems.moves == Gems.GetMoves(1), "a swap without a match changes nothing")
+Check(gemsSettings.played == 0 and gems.state == "ready", "an invalid swap does not start the game")
+
+-- A plain match of three
+SetGem(board, 4, 1, 6)
+SetGem(board, 4, 2, 6)
+SetGem(board, 5, 3, 6)
+Check(Gems.Swap(GemIndex(5, 3), GemIndex(4, 3)) == "valid", "swap into a line of three")
+Check(gems.state == "playing" and gemsSettings.played == 1 and gems.moves == Gems.GetMoves(1) - 1 and gems.busy, "a valid swap counts")
+Check(Gems.Swap(1, 2) == false, "no swap while the move resolves")
+local step = Gems.ResolveStep()
+Check(step.kind == "cascade" and #step.cleared == 3 and step.points == 3 * Gems.GEM_POINTS and #step.created == 0, "three gems clear")
+local spawned = 0
+for _, fall in ipairs(step.falls) do
+	spawned = spawned + (fall.spawned and 1 or 0)
+end
+Check(spawned == 3 and IsFull(gems.board), "gravity refills the holes")
+ResolveSteps()
+Check(not gems.busy and IsFull(gems.board) and not Gems.HasAnyMatch(gems.board), "the move ends on a calm board")
+Check(gems.score >= 60 and gemsSettings.highScore == gems.score and gemsSettings.bestCombo >= 1 and gemsSettings.gemsCleared >= 3, "score and stats stored")
+
+-- Four in a row makes a line gem on the swapped cell
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 1, 6)
+SetGem(board, 4, 2, 6)
+SetGem(board, 4, 4, 6)
+SetGem(board, 5, 3, 6)
+Gems.Swap(GemIndex(5, 3), GemIndex(4, 3))
+step = Gems.ResolveStep()
+Check(#step.cleared == 3 and #step.created == 1 and step.created[1].special == "row" and step.created[1].index == GemIndex(4, 3), "four in a row makes a row gem")
+Check(board[GemIndex(4, 3)].special == "row" and board[GemIndex(4, 3)].color == 6, "the row gem keeps its color")
+Check(step.points == 3 * Gems.GEM_POINTS + Gems.CREATE_BONUS.row, "creating a special scores a bonus")
+
+-- L shape makes a bomb
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 1, 6)
+SetGem(board, 4, 2, 6)
+SetGem(board, 5, 3, 6)
+SetGem(board, 6, 3, 6)
+SetGem(board, 4, 4, 6)
+Gems.Swap(GemIndex(4, 4), GemIndex(4, 3))
+step = Gems.ResolveStep()
+Check(#step.created == 1 and step.created[1].special == "bomb" and #step.cleared == 4, "L shape makes a bomb")
+
+-- Five in a row makes a prism
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 1, 6)
+SetGem(board, 4, 2, 6)
+SetGem(board, 4, 4, 6)
+SetGem(board, 4, 5, 6)
+SetGem(board, 5, 3, 6)
+Gems.Swap(GemIndex(5, 3), GemIndex(4, 3))
+step = Gems.ResolveStep()
+Check(#step.created == 1 and step.created[1].special == "prism" and board[GemIndex(4, 3)].color == 0, "five in a row makes a prism")
+Check(gemsSettings.prismsCreated == 1, "prism counted")
+
+-- A matched row gem clears its whole row
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 1, 6, "row")
+SetGem(board, 4, 2, 6)
+SetGem(board, 5, 3, 6)
+Gems.Swap(GemIndex(5, 3), GemIndex(4, 3))
+step = Gems.ResolveStep()
+Check(#step.cleared == 8 and step.blasts[1].kind == "row", "a row gem clears its row")
+local orderedByDistance = false
+for _, cleared in ipairs(step.cleared) do
+	if cleared.index == GemIndex(4, 8) then
+		orderedByDistance = cleared.order > 1
+	end
+end
+Check(orderedByDistance, "far cells of a blast clear later")
+
+-- A column gem hit by a bomb fires too
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 1, 6, "bomb")
+SetGem(board, 4, 2, 6)
+SetGem(board, 5, 3, 6)
+SetGem(board, 3, 2, 1, "column")
+Gems.Swap(GemIndex(5, 3), GemIndex(4, 3))
+step = Gems.ResolveStep()
+local kinds = {}
+for _, blast in ipairs(step.blasts) do
+	kinds[blast.kind] = blast.wave
+end
+Check(kinds.bomb == 1 and kinds.column == 2, "specials chain")
+local clearedSet = {}
+for _, cleared in ipairs(step.cleared) do
+	clearedSet[cleared.index] = true
+end
+Check(clearedSet[GemIndex(8, 2)] and clearedSet[GemIndex(1, 2)] and clearedSet[GemIndex(5, 1)], "the chained column clears top to bottom")
+
+-- Prism with a plain gem clears that color
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 4, 0, "prism")
+local partnerColor = board[GemIndex(4, 5)].color
+local colorCount = CountColor(board, partnerColor)
+Check(Gems.Swap(GemIndex(4, 4), GemIndex(4, 5)) == "valid", "a prism swaps with anything")
+step = Gems.ResolveStep()
+Check(#step.cleared == colorCount + 1 and step.blasts[1].kind == "prism", "prism clears every gem of the color")
+
+-- Two prisms clear the board
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 4, 0, "prism")
+SetGem(board, 4, 5, 0, "prism")
+Gems.Swap(GemIndex(4, 4), GemIndex(4, 5))
+step = Gems.ResolveStep()
+Check(#step.cleared == 64 and IsFull(gems.board), "two prisms clear the board")
+
+-- Prism with a line gem turns the color into line gems
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 4, 0, "prism")
+SetGem(board, 4, 5, board[GemIndex(4, 5)].color, "column")
+partnerColor = board[GemIndex(4, 5)].color
+colorCount = CountColor(board, partnerColor)
+Gems.Swap(GemIndex(4, 4), GemIndex(4, 5))
+step = Gems.ResolveStep()
+Check(#step.converted == colorCount - 1, "prism converts the color")
+local lineBlasts = 0
+for _, blast in ipairs(step.blasts) do
+	if blast.kind == "row" or blast.kind == "column" then
+		lineBlasts = lineBlasts + 1
+	end
+end
+Check(lineBlasts == colorCount - 1 and IsFull(gems.board), "converted gems fire")
+
+-- Two line gems make a cross, two bombs a big blast
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 4, 1, "row")
+SetGem(board, 4, 5, 2, "column")
+Gems.Swap(GemIndex(4, 4), GemIndex(4, 5))
+step = Gems.ResolveStep()
+Check(#step.cleared == 15, "two line gems clear a row and a column")
+
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 4, 1, "bomb")
+SetGem(board, 4, 5, 2, "bomb")
+Gems.Swap(GemIndex(4, 4), GemIndex(4, 5))
+step = Gems.ResolveStep()
+Check(#step.cleared == 25 and step.blasts[1].kind == "bigBomb", "two bombs clear five by five")
+
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 4, 1, "bomb")
+SetGem(board, 4, 5, 2, "row")
+Gems.Swap(GemIndex(4, 4), GemIndex(4, 5))
+step = Gems.ResolveStep()
+Check(#step.cleared == 3 * 8 + 3 * 8 - 9 and step.blasts[1].kind == "cross", "bomb and line gem clear three rows and columns")
+
+-- Reaching the goal levels up with a bonus for the moves left
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 1, 6)
+SetGem(board, 4, 2, 6)
+SetGem(board, 5, 3, 6)
+gems.levelScore = gems.target - 10
+local movesBefore = gems.moves
+Gems.Swap(GemIndex(5, 3), GemIndex(4, 3))
+local levelStep = FirstOfKind(ResolveSteps(), "level")
+Check(levelStep and levelStep.level == 2 and levelStep.bonus == (movesBefore - 1) * Gems.MOVE_BONUS, "goal reached levels up")
+Check(gems.level == 2 and gems.levelScore == 0 and gems.moves == Gems.GetMoves(2) and gemsSettings.bestLevel == 2, "next level set up")
+
+-- Running out of moves ends the game
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 1, 6)
+SetGem(board, 4, 2, 6)
+SetGem(board, 5, 3, 6)
+gems.moves = 1
+Gems.Swap(GemIndex(5, 3), GemIndex(4, 3))
+Check(FirstOfKind(ResolveSteps(), "lost") and gems.state == "lost", "no moves left loses")
+Check(Gems.Swap(1, 2) == false, "no swaps after the game")
+
+-- A stuck board is shuffled
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+local ids = {}
+for index = 1, 64 do
+	ids[board[index].id] = true
+end
+gems.busy = true
+step = Gems.ResolveStep()
+Check(step.kind == "shuffle" and #step.moves == 64, "stuck board shuffles")
+local sameGems = true
+for index = 1, 64 do
+	sameGems = sameGems and ids[gems.board[index].id] == true
+end
+Check(sameGems and Gems.FindMove(gems.board) and not Gems.HasAnyMatch(gems.board), "shuffle keeps the gems and makes a move possible")
+Check(Gems.ResolveStep() == nil, "shuffle ends the move")
+
+-- Random play keeps the board consistent
+gems = Gems.NewGame()
+local consistent = true
+for _ = 1, 400 do
+	if gems.state == "lost" then
+		gems = Gems.NewGame()
+	end
+	local first, second = Gems.FindMove()
+	consistent = consistent and first ~= nil and Gems.Swap(first, second) == "valid"
+	Gems.ResolveAll()
+	local seen = {}
+	for index = 1, 64 do
+		local gem = gems.board[index]
+		consistent = consistent and gem ~= nil and not seen[gem.id]
+		if gem then
+			seen[gem.id] = true
+		end
+	end
+	consistent = consistent and not gems.busy and (gems.state == "lost" or (not Gems.HasAnyMatch(gems.board) and Gems.FindMove() ~= nil))
+end
+Check(consistent, "random play keeps a full, calm and playable board")
+
+-- The running game is saved and comes back after a reload
+local function DeepCopy(value)
+	if type(value) ~= "table" then
+		return value
+	end
+	local copy = {}
+	for key, entry in pairs(value) do
+		copy[key] = DeepCopy(entry)
+	end
+	return copy
+end
+
+gems = Gems.NewGame()
+Check(gemsSettings.game == gems, "a new game is stored in the saved variables")
+local first, second = Gems.FindMove()
+Gems.Swap(first, second)
+Gems.ResolveAll()
+local savedScore, savedMoves, savedId = gems.score, gems.moves, gems.board[1].id
+gemsSettings.game = DeepCopy(gems)
+Gems.Load()
+Check(Gems.game ~= gems and Gems.game.score == savedScore and Gems.game.moves == savedMoves and Gems.game.board[1].id == savedId, "reload restores the game")
+Check(Gems.game.state == "playing" and Gems.FindMove() ~= nil, "restored game is playable")
+
+-- A logout in the middle of a move finishes it on load
+gems = Gems.NewGame()
+board = StuckBoard(gems)
+SetGem(board, 4, 1, 6)
+SetGem(board, 4, 2, 6)
+SetGem(board, 5, 3, 6)
+Gems.Swap(GemIndex(5, 3), GemIndex(4, 3))
+gemsSettings.game = DeepCopy(gems)
+Gems.Load()
+Check(not Gems.game.busy and #Gems.game.queue == 0 and IsFull(Gems.game.board) and Gems.game.score >= 60, "a saved half move is finished")
+Check(not Gems.HasAnyMatch(Gems.game.board) and Gems.FindMove() ~= nil, "the finished move leaves a playable board")
+
+-- A lost game stays lost
+gems = Gems.NewGame()
+gems.state = "lost"
+gemsSettings.game = DeepCopy(gems)
+Gems.Load()
+Check(Gems.game.state == "lost", "a lost game stays lost after a reload")
+
+-- Broken saves start a new game
+for _, breakSave in ipairs({
+	function(save) save.board[10] = nil end,
+	function(save) save.board[3].color = 9 end,
+	function(save) save.board[3].special = "laser" end,
+	function(save) save.level = "two" end,
+	function(save) save.state = "paused" end,
+	function(save) save.queue = nil end,
+}) do
+	gems = Gems.NewGame()
+	gems.score = 777
+	local save = DeepCopy(gems)
+	breakSave(save)
+	gemsSettings.game = save
+	Gems.Load()
+	Check(Gems.game.score == 0 and Gems.game.state == "ready" and gemsSettings.game == Gems.game, "a broken save starts a new game")
+end
+gemsSettings.game = nil
+Gems.Load()
+Check(Gems.game and gemsSettings.game == Gems.game, "no save starts a new game")
 
 print(failures == 0 and "MINIGAMES OK" or (failures .. " FAILURES"))
 os.exit(failures == 0 and 0 or 1)

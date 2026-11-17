@@ -282,6 +282,157 @@ for _, name in ipairs({ "orbPop1", "orbDrop", "orbLevel" }) do
 	assert(playedSounds[name], "spell orbs played " .. name)
 end
 
+-- Gem Swap: click and drag swaps play through every animation of a move
+PTT.database.settings.gameSounds = true
+local Gems = PTT.Gems
+local function StuckGemBoard()
+	local game = Gems.NewGame()
+	for row = 1, Gems.SIZE do
+		for column = 1, Gems.SIZE do
+			game.board[Gems.Index(row, column)].color = ((column - 1) * 2 + (row - 1) * 3) % 5 + 1
+		end
+	end
+	return game
+end
+local function SetGemCell(game, row, column, color, special)
+	game.board[Gems.Index(row, column)].color = color
+	game.board[Gems.Index(row, column)].special = special
+end
+local function RunFrames(count)
+	for _ = 1, count do
+		for _, frame in ipairs(createdFrames) do
+			if frame._scripts.OnUpdate and frame._shown then frame._scripts.OnUpdate(frame, 0.05) end
+		end
+	end
+end
+
+local gemGame = StuckGemBoard()
+for _, column in ipairs({ 1, 2, 4, 5 }) do
+	SetGemCell(gemGame, 4, column, 6)
+end
+SetGemCell(gemGame, 5, 3, 6)
+PTT.UI.SelectView("gems")
+local gemField
+for _, frame in ipairs(createdFrames) do
+	if frame._scripts.OnMouseDown then
+		gemField = frame
+	end
+end
+gemField.GetLeft = function() return 0 end
+gemField.GetTop = function() return 400 end
+local cursorX, cursorY = 0, 0
+GetCursorPosition = function() return cursorX, cursorY end
+local function PointAt(row, column)
+	cursorX, cursorY = (column - 0.5) * 50, 400 - (row - 0.5) * 50
+end
+local function ClickCell(row, column)
+	PointAt(row, column)
+	gemField._scripts.OnMouseDown(gemField, "LeftButton")
+	gemField._scripts.OnMouseUp(gemField, "LeftButton")
+end
+
+playedSounds = {}
+ClickCell(5, 3)
+ClickCell(4, 3)
+assert(gemGame.busy, "gem click swap starts a move")
+RunFrames(120)
+assert(not gemGame.busy and PTT.database.gems.prismsCreated == 1, "gem move resolved with a prism")
+for _, name in ipairs({ "gemSelect", "gemSwap", "gemMatch1", "gemCreate" }) do
+	assert(playedSounds[name], "gem swap played " .. name)
+end
+
+-- Dragging the prism onto a neighbor fires it.
+local prismIndex
+for index = 1, 64 do
+	if gemGame.board[index].special == "prism" then
+		prismIndex = index
+	end
+end
+local prismRow, prismColumn = Gems.Position(prismIndex)
+local neighborColumn = prismColumn < Gems.SIZE and prismColumn + 1 or prismColumn - 1
+playedSounds = {}
+PointAt(prismRow, prismColumn)
+gemField._scripts.OnMouseDown(gemField, "LeftButton")
+PointAt(prismRow, neighborColumn)
+RunFrames(1)
+gemField._scripts.OnMouseUp(gemField, "LeftButton")
+assert(gemGame.busy and playedSounds.gemSwap, "dragging swaps")
+RunFrames(120)
+assert(playedSounds.gemPrism and not gemGame.busy, "prism fired and the move ended")
+
+-- Combos of specials, bigger blasts and an invalid swap after a resync on show.
+PTT.UI.SelectView("memory")
+gemGame = StuckGemBoard()
+SetGemCell(gemGame, 4, 4, 1, "bomb")
+SetGemCell(gemGame, 4, 5, 2, "row")
+SetGemCell(gemGame, 7, 7, 0, "prism")
+SetGemCell(gemGame, 7, 8, 0, "prism")
+PTT.UI.SelectView("gems")
+playedSounds = {}
+ClickCell(1, 1)
+ClickCell(1, 2)
+RunFrames(10)
+assert(playedSounds.gemInvalid and not gemGame.busy and gemGame.moves == Gems.GetMoves(1), "invalid gem swap")
+ClickCell(4, 4)
+ClickCell(4, 5)
+RunFrames(120)
+assert(playedSounds.gemLine and not gemGame.busy, "bomb and line combo")
+for index = 1, 64 do
+	gemGame.board[index].special = nil
+	gemGame.board[index].color = ((index - 1) % 8 * 2 + math.floor((index - 1) / 8) * 3) % 5 + 1
+end
+SetGemCell(gemGame, 7, 7, 0, "prism")
+SetGemCell(gemGame, 7, 8, 0, "prism")
+PTT.UI.SelectView("memory")
+PTT.UI.SelectView("gems")
+playedSounds = {}
+ClickCell(7, 7)
+ClickCell(7, 8)
+RunFrames(150)
+assert(playedSounds.gemPrism and playedSounds.gemMatch1 and not gemGame.busy, "two prisms clear the board")
+
+-- Closing the window mid-move finishes it without the animations.
+PTT.UI.SelectView("memory")
+gemGame = StuckGemBoard()
+SetGemCell(gemGame, 4, 1, 6)
+SetGemCell(gemGame, 4, 2, 6)
+SetGemCell(gemGame, 5, 3, 6)
+PTT.UI.SelectView("gems")
+ClickCell(5, 3)
+ClickCell(4, 3)
+RunFrames(3)
+PTT.UI.SelectView("memory")
+assert(not gemGame.busy and #gemGame.queue == 0, "hiding the gems finishes the move")
+
+-- The last move ends the game.
+gemGame = StuckGemBoard()
+SetGemCell(gemGame, 4, 1, 6)
+SetGemCell(gemGame, 4, 2, 6)
+SetGemCell(gemGame, 5, 3, 6)
+gemGame.moves = 1
+PTT.UI.SelectView("gems")
+playedSounds = {}
+ClickCell(5, 3)
+ClickCell(4, 3)
+RunFrames(120)
+assert(gemGame.state == "lost" and playedSounds.gemLost, "gems game over")
+ClickCell(1, 1)
+assert(not gemGame.busy, "no input after the gems game is over")
+
+-- Level up plays its fanfare.
+gemGame = StuckGemBoard()
+SetGemCell(gemGame, 4, 1, 6)
+SetGemCell(gemGame, 4, 2, 6)
+SetGemCell(gemGame, 5, 3, 6)
+gemGame.levelScore = gemGame.target - 1
+PTT.UI.SelectView("memory")
+PTT.UI.SelectView("gems")
+playedSounds = {}
+ClickCell(5, 3)
+ClickCell(4, 3)
+RunFrames(150)
+assert(gemGame.level == 2 and playedSounds.gemLevel and not gemGame.busy, "gems level up")
+
 -- Yahtzee: rolling and holding a die play their sounds
 PTT.UI.SelectView("yahtzee")
 PTT.Yahtzee.NewGame()
@@ -403,13 +554,14 @@ local SOUND_PREFIXES = {
 	["UIBreakout.lua"] = "brick",
 	["UIMinesweeper.lua"] = "mine",
 	["UIHangman.lua"] = "hang",
+	["UIGems.lua"] = "gem",
 }
 for file, prefix in pairs(SOUND_PREFIXES) do
 	local gameSource = io.open("PassTheTime/" .. file):read("*a")
 	local count = 0
 	for name in gameSource:gmatch('"(%l+%u%a+)"') do
-		-- "orbPop" is only the prefix of the numbered pop sounds.
-		if name:sub(1, #prefix) == prefix and name ~= "orbPop" then
+		-- "orbPop" and "gemMatch" are only the prefixes of the numbered sounds.
+		if name:sub(1, #prefix) == prefix and name ~= "orbPop" and name ~= "gemMatch" then
 			AssertSoundFile(name)
 			count = count + 1
 		end
@@ -418,11 +570,12 @@ for file, prefix in pairs(SOUND_PREFIXES) do
 end
 for step = 1, 5 do
 	AssertSoundFile("orbPop" .. step)
+	AssertSoundFile("gemMatch" .. step)
 end
 
 -- Every localisation key referenced must exist in both locales
 local source = {}
-for _, file in ipairs({ "UI.lua", "UIIdle.lua", "UIGames.lua", "UIExtras.lua", "UISocial.lua", "UISettings.lua", "UISetup.lua", "UIMiniWidget.lua", "UIBlocks.lua", "UIBubbles.lua", "Main.lua" }) do
+for _, file in ipairs({ "UI.lua", "UIIdle.lua", "UIGames.lua", "UIExtras.lua", "UISocial.lua", "UISettings.lua", "UISetup.lua", "UIMiniWidget.lua", "UIBlocks.lua", "UIBubbles.lua", "UIGems.lua", "Main.lua" }) do
 	local handle = io.open("PassTheTime/" .. file)
 	source[#source + 1] = handle:read("*a")
 	handle:close()

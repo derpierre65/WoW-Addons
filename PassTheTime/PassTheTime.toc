@@ -26,6 +26,7 @@ Bubbles.lua
 Memory.lua
 Sudoku.lua
 Yahtzee.lua
+Gems.lua
 UI.lua
 UIIdle.lua
 UIGames.lua
@@ -38,6 +39,7 @@ UIBubbles.lua
 UIMemory.lua
 UISudoku.lua
 UIYahtzee.lua
+UIGems.lua
 UIDebug.lua
 UIExtras.lua
 UISocial.lua
