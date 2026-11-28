@@ -6,6 +6,57 @@ PTT.Changelog = Changelog
 -- Newest version first. Each version lists sections per locale, enUS is the fallback for other client languages.
 Changelog.entries = {
 	{
+		version = "0.4.1",
+		enUS = {
+			{
+				title = "New features",
+				changes = {
+					"New mini game: Gem Swap, with four new achievements.",
+					"Running mini games are now saved across reloads.",
+				},
+			},
+			{
+				title = "Mini games",
+				changes = {
+					"The mini games are now sorted alphabetically.",
+				},
+			},
+			{
+				title = "Idle game",
+				changes = {
+					"Rebalanced hero milestones, gold rewards, bosses and weapon training.",
+					"Weapon training now has milestones of its own.",
+					"New buy amounts: 5 and 25.",
+					"Weapon training shows how much click damage a purchase adds.",
+				},
+			},
+		},
+		deDE = {
+			{
+				title = "Neue Funktionen",
+				changes = {
+					"Neues Minispiel: Juwelentausch, mit vier neuen Erfolgen.",
+					"Laufende Minispiele bleiben jetzt über ein Neuladen hinweg erhalten.",
+				},
+			},
+			{
+				title = "Minispiele",
+				changes = {
+					"Die Minispiele sind jetzt alphabetisch sortiert.",
+				},
+			},
+			{
+				title = "Idle-Spiel",
+				changes = {
+					"Neue Balance für Helden-Meilensteine, Goldbelohnungen, Bosse und Waffentraining.",
+					"Das Waffentraining hat jetzt eigene Meilensteine.",
+					"Neue Kaufmengen: 5 und 25.",
+					"Das Waffentraining zeigt, wie viel Klickschaden ein Kauf bringt.",
+				},
+			},
+		},
+	},
+	{
 		version = "0.4.0",
 		enUS = {
 			{
