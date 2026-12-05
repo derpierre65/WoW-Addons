@@ -13,6 +13,8 @@ local QUALITY_COLORS = {
 	[5] = { r = 1.00, g = 0.50, b = 0.00 }, -- Legendary
 }
 
+local OPACITY_MIN, OPACITY_MAX, OPACITY_STEP, OPACITY_DEFAULT = 0.1, 1, 0.05, 0.7
+
 local selectedRealm, selectedName
 local selectedType = "character" -- "character", "guild", or "warband"
 local selectedGuildRealm, selectedGuildName
@@ -30,14 +32,14 @@ mainFrame:SetClampedToScreen(true)
 mainFrame:RegisterForDrag("LeftButton")
 mainFrame:SetScript("OnDragStart", mainFrame.StartMoving)
 mainFrame:SetScript("OnDragStop", mainFrame.StopMovingOrSizing)
+-- The dialog background texture is translucent itself, so a flat color is needed for a solid box.
 mainFrame:SetBackdrop({
-	bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+	bgFile = "Interface\\Buttons\\WHITE8X8",
 	edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-	tile = true,
-	tileSize = 32,
 	edgeSize = 32,
 	insets = { left = 11, right = 12, top = 12, bottom = 11 },
 })
+mainFrame:SetBackdropColor(0, 0, 0, OPACITY_DEFAULT)
 mainFrame:SetResizable(true)
 mainFrame:SetResizeBounds(600, 250)
 mainFrame:SetFrameStrata("MEDIUM")
@@ -99,6 +101,7 @@ if not hasGuildBank then
 	guildBankVerticalCheck:Hide()
 	settingsPanel:SetSize(200, 161)
 end
+settingsPanel:SetHeight(settingsPanel:GetHeight() + 50)
 
 local mergeBagsCheck = CreateFrame("CheckButton", "BankViewerMergeBagsCheck", settingsPanel, "UICheckButtonTemplate")
 mergeBagsCheck:SetSize(26, 26)
@@ -151,6 +154,53 @@ hideMinimapCheck:SetScript("OnClick", function(self)
 	BankViewerDB._settings.hideMinimapButton = self:GetChecked() and true or false
 	BankViewer.UpdateMinimapButton()
 end)
+
+-- Background opacity
+local function ApplyBackgroundOpacity()
+	local opacity = BankViewerDB and BankViewerDB._settings and BankViewerDB._settings.backgroundOpacity
+	if not opacity then
+		return
+	end
+	-- Keeps the color a skin set; nil when a skin replaced the backdrop.
+	local red, green, blue = mainFrame:GetBackdropColor()
+	if red then
+		mainFrame:SetBackdropColor(red, green, blue, opacity)
+	end
+end
+
+local opacitySlider = CreateFrame("Slider", "BankViewerOpacitySlider", settingsPanel, "OptionsSliderTemplate")
+opacitySlider:SetPoint("TOPLEFT", hideMinimapCheck, "BOTTOMLEFT", 4, -26)
+opacitySlider:SetWidth(160)
+opacitySlider:SetMinMaxValues(OPACITY_MIN, OPACITY_MAX)
+opacitySlider:SetValueStep(OPACITY_STEP)
+opacitySlider:SetObeyStepOnDrag(true)
+opacitySlider.label = _G["BankViewerOpacitySliderText"]
+opacitySlider.label:SetFontObject("GameFontNormalSmall")
+_G["BankViewerOpacitySliderLow"]:SetText(math.floor(OPACITY_MIN * 100) .. "%")
+_G["BankViewerOpacitySliderHigh"]:SetText(math.floor(OPACITY_MAX * 100) .. "%")
+
+local isSyncingOpacitySlider = false
+
+local function SetOpacitySliderValue(value)
+	isSyncingOpacitySlider = true
+	opacitySlider:SetValue(value)
+	isSyncingOpacitySlider = false
+	opacitySlider.label:SetText(L.settingBackgroundOpacity:format(math.floor(value * 100 + 0.5)))
+end
+
+opacitySlider:SetScript("OnValueChanged", function(_, value)
+	if isSyncingOpacitySlider then
+		return
+	end
+	value = math.floor(value / OPACITY_STEP + 0.5) * OPACITY_STEP
+	opacitySlider.label:SetText(L.settingBackgroundOpacity:format(math.floor(value * 100 + 0.5)))
+	BankViewerDB._settings = BankViewerDB._settings or {}
+	BankViewerDB._settings.backgroundOpacity = value
+	ApplyBackgroundOpacity()
+end)
+
+-- Saved variables are not loaded yet while this file runs.
+mainFrame:HookScript("OnShow", ApplyBackgroundOpacity)
 
 local function SetCheckboxEnabled(checkbox, enabled, tooltip)
 	checkbox:SetMouseClickEnabled(enabled)
@@ -211,6 +261,7 @@ settingsBtn:SetScript("OnClick", function()
 		stackItemsCheck:SetChecked(BankViewerDB._settings.stackItems)
 		hideMinimapCheck:SetChecked(BankViewerDB._settings.hideMinimapButton)
 		guildBankVerticalCheck:SetChecked(BankViewerDB._settings.guildBankVertical ~= false)
+		SetOpacitySliderValue(BankViewerDB._settings.backgroundOpacity or OPACITY_DEFAULT)
 		UpdateSettingsState()
 		settingsPanel:Show()
 	end
@@ -1067,6 +1118,7 @@ local function ApplyElvUISkin()
 	S:HandleCheckBox(stackItemsCheck)
 	S:HandleCheckBox(hideMinimapCheck)
 	S:HandleCheckBox(guildBankVerticalCheck)
+	S:HandleSliderFrame(opacitySlider)
 
 	-- Scroll bar
 	S:HandleScrollBar(BankViewerScrollFrameScrollBar)
@@ -1274,5 +1326,6 @@ skinFrame:SetScript("OnEvent", function(self)
 		if not success then
 			print("|cff00ccffBankViewer:|r " .. L.elvuiSkinFailed:format(tostring(err)))
 		end
+		ApplyBackgroundOpacity()
 	end
 end)
