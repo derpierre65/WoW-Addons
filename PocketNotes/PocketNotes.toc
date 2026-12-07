@@ -1,0 +1,17 @@
+## Interface: 11509, 16001, 20506, 50504, 120105
+## X-Curse-Project-ID: 1858353
+## Title: PocketNotes
+## Author: derpierre65
+## Notes: Notes and to-do lists, shared across your account or per character.
+## Notes-deDE: Notizen und To-Do-Listen, accountweit oder pro Charakter.
+## Version: 0.1.0
+## IconTexture: Interface\Icons\INV_Misc_Note_01
+## SavedVariables: PocketNotesDB
+## SavedVariablesPerCharacter: PocketNotesCharDB
+
+Localization.lua
+Data.lua
+UI.lua
+Minimap.lua
+Options.lua
+Main.lua
