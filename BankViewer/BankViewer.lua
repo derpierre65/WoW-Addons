@@ -17,6 +17,9 @@ local GetContainerItemInfo = C_Container.GetContainerItemInfo
 local GetContainerItemLink = C_Container.GetContainerItemLink
 local ContainerIDToInventoryID = C_Container.ContainerIDToInventoryID
 
+-- WoW Forever has no global GetItemInfo
+local GetItemInfo = GetItemInfo or C_Item.GetItemInfo
+
 local SCAN_DEBOUNCE_DELAY = 0.15
 
 local bankOpen = false
